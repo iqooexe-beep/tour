@@ -3,8 +3,7 @@ name: Touropia Android Build
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,54 +11,49 @@ permissions:
 
 jobs:
   build:
-    name: Build Touropia APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Generate Android platform
+      - name: Generate Android project
         run: flutter create --platforms=android --project-name touropia .
-
-      - name: Remove placeholder tests
-        run: rm -rf test
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Set compile SDK 36 for app and plugins
+      - name: Force Android API 36 in app and plugins
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
-          targets = [
+          roots = [
               Path("android"),
               Path.home() / ".pub-cache" / "hosted",
               Path.home() / ".pub-cache" / "git",
           ]
 
           changed = []
-          patterns = [
-              ("compileSdk = flutter.compileSdkVersion", "compileSdk = 36"),
-              ("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 36"),
-              ("compileSdkVersion = flutter.compileSdkVersion", "compileSdkVersion = 36"),
-          ]
 
-          for root in targets:
+          pattern = re.compile(
+              r'^(\s*compileSdk(?:Version)?\s*=?\s*)'
+              r'(?:flutter\.compileSdkVersion|\d+)',
+              re.MULTILINE
+          )
+
+          for root in roots:
               if not root.exists():
                   continue
 
@@ -68,56 +62,46 @@ jobs:
                       continue
 
                   try:
-                      content = file.read_text()
-                  except (UnicodeDecodeError, OSError):
+                      source = file.read_text()
+                  except (OSError, UnicodeError):
                       continue
 
-                  original = content
+                  updated = pattern.sub(r'\g<1>36', source)
 
-                  for old, new in patterns:
-                      content = content.replace(old, new)
-
-                  if content != original:
-                      file.write_text(content)
+                  if updated != source:
+                      file.write_text(updated)
                       changed.append(str(file))
 
           print("Updated Gradle files:")
           for file in changed:
               print(file)
 
-          app_files = [
-              Path("android/app/build.gradle"),
-              Path("android/app/build.gradle.kts"),
-          ]
+          plugin_files = list(
+              (Path.home() / ".pub-cache" / "hosted").glob(
+                  "pub.dev/file_picker-*/android/build.gradle*"
+              )
+          )
 
-          for file in app_files:
-              if not file.exists():
-                  continue
+          if not plugin_files:
+              raise SystemExit("ERROR: file_picker Gradle file not found.")
+
+          for file in plugin_files:
               content = file.read_text()
-              if "compileSdk = 36" not in content and "compileSdkVersion 36" not in content:
-                  print("Checking app Gradle file:", file)
-                  content = content.replace(
-                      "compileSdk = flutter.compileSdkVersion",
-                      "compileSdk = 36"
-                  ).replace(
-                      "compileSdkVersion flutter.compileSdkVersion",
-                      "compileSdkVersion 36"
+              if not re.search(r'compileSdk(?:Version)?\s*=?\s*36\b', content):
+                  raise SystemExit(
+                      f"ERROR: file_picker compileSdk was not updated: {file}"
                   )
-                  file.write_text(content)
+              print("Verified file_picker API 36:", file)
 
-          print("Compile SDK update step completed.")
           PY
 
-      - name: Verify Android compile SDK
+      - name: Remove placeholder tests
+        run: rm -rf test
+
+      - name: Format and analyze
         run: |
-          grep -R -n -E 'compileSdk|compileSdkVersion' android/app
-          grep -R -n -E 'compileSdk|compileSdkVersion' "$HOME/.pub-cache/hosted/pub.dev/file_picker"*"/android" || true
-
-      - name: Format Dart source
-        run: dart format lib
-
-      - name: Analyze Flutter project
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+          dart format lib
+          flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build release APK
         run: flutter build apk --release
