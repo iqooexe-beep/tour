@@ -308,7 +308,7 @@ class HomePage extends StatelessWidget {
             Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF123D55), Color(0xFF102137)]), borderRadius: BorderRadius.circular(22)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(AppState.instance.tour!['destination'] as String? ?? '', style: const TextStyle(color: accent)), const SizedBox(height: 5), Text(AppState.instance.tour!['name'] as String, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)), const SizedBox(height: 16), const Text('AVAILABLE TOUR CASH', style: TextStyle(color: Colors.white70, letterSpacing: 1.2, fontSize: 11)), Text(cash(t['balance']!), style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, color: accent))]),
             ),
             const SizedBox(height: 14),
-            GridView.count(crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.65, children: [_stat('Total collected', t['deposits']!, Icons.savings), _stat('Total expenses', t['expenses']!, Icons.receipt_long), _stat('Members', members.length.toDouble(), Icons.people, isCount: true)]),
+            GridView.count(crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.65, children: [_stat(context, 'Total collected', t['deposits']!, Icons.savings), _stat(context, 'Total expenses', t['expenses']!, Icons.receipt_long), _stat(context, 'Members', members.length.toDouble(), Icons.people, isCount: true)]),
             const SizedBox(height: 18),
             _sectionTitle('Member overview'),
             if (members.isEmpty) const _EmptyLine('Add members to see individual balances.') else ...members.take(5).map((m) {
@@ -326,7 +326,7 @@ class HomePage extends StatelessWidget {
     );
   }
 }
-Widget _stat(String label, num value, IconData icon, {bool isCount = false}) => Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Icon(icon, color: accent), Text(isCount ? value.toInt().toString() : cash(value), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)), Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .60), fontSize: 12))])));
+Widget _stat(BuildContext context, String label, num value, IconData icon, {bool isCount = false}) => Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Icon(icon, color: accent), Text(isCount ? value.toInt().toString() : cash(value), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)), Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .60), fontSize: 12))])));
 Widget _sectionTitle(String title) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)));
 class _EmptyLine extends StatelessWidget { final String text; const _EmptyLine(this.text); @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(text, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .54)))); }
 
