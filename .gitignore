@@ -1,0 +1,22 @@
+
+# Private files and local settings
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+key.properties
+local.properties
+
+# Generated Flutter files
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+
+# Local app databases and backups
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
