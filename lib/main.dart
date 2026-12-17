@@ -160,7 +160,7 @@ class _MembersPageState extends State<MembersPage> {
                     return Card(
                       child: ExpansionTile(
                         title: Text(member['name'] as String),
-                        subtitle: Text('Budget \${cash(budget)} • Deposited \${cash(deposited)}'),
+                        subtitle: Text('Budget ${cash(budget)} • Deposited ${cash(deposited)}'),
                         trailing: Text(cash(remaining), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
                         children: [
                           ListTile(title: const Text('Deposited'), trailing: Text(cash(deposited))),
@@ -219,7 +219,7 @@ class ReportsPage extends StatelessWidget {
               final spent = (member['shared'] as num).toDouble() + (member['personal'] as num).toDouble();
               return Card(child: ListTile(
                 title: Text(member['name'] as String),
-                subtitle: Text('Budget \${cash((member['budget'] as num).toDouble())} • Spent \${cash(spent)}'),
+                subtitle: Text('Budget ${cash((member['budget'] as num).toDouble())} • Spent ${cash(spent)}'),
                 trailing: Text(cash(deposited - spent), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
               ));
             }),
