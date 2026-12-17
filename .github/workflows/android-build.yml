@@ -34,48 +34,84 @@ jobs:
       - name: Generate Android platform
         run: flutter create --platforms=android --project-name touropia .
 
-      - name: Set Android compile SDK to 36
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          files = [
-              Path("android/app/build.gradle.kts"),
-              Path("android/app/build.gradle"),
-          ]
-
-          found = False
-
-          for file in files:
-              if not file.exists():
-                  continue
-
-              content = file.read_text()
-
-              replacements = [
-                  ("compileSdk = flutter.compileSdkVersion", "compileSdk = 36"),
-                  ("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 36"),
-              ]
-
-              for old, new in replacements:
-                  if old in content:
-                      content = content.replace(old, new)
-                      found = True
-
-              file.write_text(content)
-
-          if not found:
-              raise SystemExit("Could not find Android compileSdk setting.")
-
-          print("Android compileSdk successfully set to 36.")
-          PY
-
       - name: Remove placeholder tests
         run: rm -rf test
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Set compile SDK 36 for app and plugins
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          targets = [
+              Path("android"),
+              Path.home() / ".pub-cache" / "hosted",
+              Path.home() / ".pub-cache" / "git",
+          ]
+
+          changed = []
+          patterns = [
+              ("compileSdk = flutter.compileSdkVersion", "compileSdk = 36"),
+              ("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 36"),
+              ("compileSdkVersion = flutter.compileSdkVersion", "compileSdkVersion = 36"),
+          ]
+
+          for root in targets:
+              if not root.exists():
+                  continue
+
+              for file in root.rglob("*"):
+                  if file.name not in ("build.gradle", "build.gradle.kts"):
+                      continue
+
+                  try:
+                      content = file.read_text()
+                  except (UnicodeDecodeError, OSError):
+                      continue
+
+                  original = content
+
+                  for old, new in patterns:
+                      content = content.replace(old, new)
+
+                  if content != original:
+                      file.write_text(content)
+                      changed.append(str(file))
+
+          print("Updated Gradle files:")
+          for file in changed:
+              print(file)
+
+          app_files = [
+              Path("android/app/build.gradle"),
+              Path("android/app/build.gradle.kts"),
+          ]
+
+          for file in app_files:
+              if not file.exists():
+                  continue
+              content = file.read_text()
+              if "compileSdk = 36" not in content and "compileSdkVersion 36" not in content:
+                  print("Checking app Gradle file:", file)
+                  content = content.replace(
+                      "compileSdk = flutter.compileSdkVersion",
+                      "compileSdk = 36"
+                  ).replace(
+                      "compileSdkVersion flutter.compileSdkVersion",
+                      "compileSdkVersion 36"
+                  )
+                  file.write_text(content)
+
+          print("Compile SDK update step completed.")
+          PY
+
+      - name: Verify Android compile SDK
+        run: |
+          grep -R -n -E 'compileSdk|compileSdkVersion' android/app
+          grep -R -n -E 'compileSdk|compileSdkVersion' "$HOME/.pub-cache/hosted/pub.dev/file_picker"*"/android" || true
 
       - name: Format Dart source
         run: dart format lib
