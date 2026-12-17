@@ -103,7 +103,38 @@ Future<Map<String, double>> getTotals() async {
   final row = r.first; final budget = (row['budget'] as num).toDouble(), deposits = (row['deposits'] as num).toDouble(), expenses = (row['expenses'] as num).toDouble();
   return {'budget': budget, 'deposits': deposits, 'expenses': expenses, 'balance': deposits - expenses};
 }
-Future<List<Map<String, dynamic>>> getMemberLedger() => Store.query('''SELECT m.id,m.name,m.phone,m.budget,COALESCE(d.deposited,0) deposited,COALESCE(s.shared,0) shared,COALESCE(i.personal,0) personal FROM members m LEFT JOIN (SELECT member_id,SUM(amount) deposited FROM deposits GROUP BY member_id) d ON d.member_id=m.id LEFT JOIN (SELECT member_id,SUM(amount) shared FROM expense_shares es JOIN expenses e ON e.id=es.expense_id WHERE e.type='shared' GROUP BY member_id) s ON s.member_id=m.id LEFT JOIN (SELECT member_id,SUM(amount) personal FROM expense_shares es JOIN expenses e ON e.id=es.expense_id WHERE e.type='individual' GROUP BY member_id) i ON i.member_id=m.id WHERE m.tour_id=? ORDER BY m.name''', [AppState.instance.activeTourId]);
+Future<List<Map<String, dynamic>>> getMemberLedger() => Store.query('''
+  SELECT
+    m.id,
+    m.name,
+    m.phone,
+    m.budget,
+    COALESCE(d.deposited, 0) AS deposited,
+    COALESCE(s.shared, 0) AS shared,
+    COALESCE(i.personal, 0) AS personal
+  FROM members AS m
+  LEFT JOIN (
+    SELECT member_id, SUM(amount) AS deposited
+    FROM deposits
+    GROUP BY member_id
+  ) AS d ON d.member_id = m.id
+  LEFT JOIN (
+    SELECT es.member_id, SUM(es.amount) AS shared
+    FROM expense_shares AS es
+    INNER JOIN expenses AS e ON e.id = es.expense_id
+    WHERE e.type = 'shared'
+    GROUP BY es.member_id
+  ) AS s ON s.member_id = m.id
+  LEFT JOIN (
+    SELECT es.member_id, SUM(es.amount) AS personal
+    FROM expense_shares AS es
+    INNER JOIN expenses AS e ON e.id = es.expense_id
+    WHERE e.type = 'individual'
+    GROUP BY es.member_id
+  ) AS i ON i.member_id = m.id
+  WHERE m.tour_id = ?
+  ORDER BY m.name
+''', [AppState.instance.activeTourId]);
 
 void main() async { WidgetsFlutterBinding.ensureInitialized(); await AppState.instance.reload(); runApp(const TouropiaApp()); }
 class TouropiaApp extends StatelessWidget { const TouropiaApp({super.key}); @override Widget build(BuildContext context) => MaterialApp(title: appName, debugShowCheckedModeBanner: false, theme: ThemeData(useMaterial3: true, brightness: Brightness.dark, scaffoldBackgroundColor: bg, colorScheme: ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark), appBarTheme: const AppBarTheme(backgroundColor: bg, elevation: 0), cardTheme: CardThemeData(color: panel, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18))), inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: const Color(0xFF172B42), border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: BorderSide.none))), home: const AppShell()); }
@@ -135,6 +166,7 @@ class _MembersPageState extends State<MembersPage> {
     return FutureBuilder<List<Map<String, dynamic>>>(
       future: getMemberLedger(),
       builder: (context, snapshot) {
+        if (snapshot.hasError) return Center(child: Padding(padding: const EdgeInsets.all(20), child: Text('Could not load members: ${snapshot.error}', textAlign: TextAlign.center)));
         if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
         final members = snapshot.data!;
         return Scaffold(
@@ -160,7 +192,7 @@ class _MembersPageState extends State<MembersPage> {
                     return Card(
                       child: ExpansionTile(
                         title: Text(member['name'] as String),
-                        subtitle: Text('Budget ${cash(budget)} • Deposited ${cash(deposited)}'),
+                        subtitle: Text('Budget \${cash(budget)} • Deposited \${cash(deposited)}'),
                         trailing: Text(cash(remaining), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
                         children: [
                           ListTile(title: const Text('Deposited'), trailing: Text(cash(deposited))),
@@ -198,6 +230,7 @@ class ReportsPage extends StatelessWidget {
     return FutureBuilder<List<dynamic>>(
       future: Future.wait([getTotals(), getMemberLedger(), getExpenses(), getDeposits()]),
       builder: (context, snapshot) {
+        if (snapshot.hasError) return Center(child: Padding(padding: const EdgeInsets.all(20), child: Text('Could not load reports: ${snapshot.error}', textAlign: TextAlign.center)));
         if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
         final totals = snapshot.data![0] as Map<String, double>;
         final members = snapshot.data![1] as List<Map<String, dynamic>>;
@@ -219,7 +252,7 @@ class ReportsPage extends StatelessWidget {
               final spent = (member['shared'] as num).toDouble() + (member['personal'] as num).toDouble();
               return Card(child: ListTile(
                 title: Text(member['name'] as String),
-                subtitle: Text('Budget ${cash((member['budget'] as num).toDouble())} • Spent ${cash(spent)}'),
+                subtitle: Text('Budget \${cash((member['budget'] as num).toDouble())} • Spent \${cash(spent)}'),
                 trailing: Text(cash(deposited - spent), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
               ));
             }),
@@ -238,7 +271,96 @@ class ReportsPage extends StatelessWidget {
 Widget _reportRow(String label, double value) => Padding(padding: const EdgeInsets.all(14), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(label), Text(cash(value), style: const TextStyle(fontWeight: FontWeight.bold))]));
 Future<void> makePdf(Map<String,double> totals, List<Map<String,dynamic>> members, List<Map<String,dynamic>> expenses, List<Map<String,dynamic>> deposits) async { final doc = pw.Document(); final tour = AppState.instance.tour; doc.addPage(pw.MultiPage(pageFormat: PdfPageFormat.a4, build: (_) => [pw.Text('TOUROPIA — TOUR FINANCIAL REPORT', style: pw.TextStyle(fontSize: 19, fontWeight: pw.FontWeight.bold)), pw.SizedBox(height: 8), pw.Text('Tour: ${tour?['name'] ?? ''}'), pw.Text('Destination: ${tour?['destination'] ?? ''}'), pw.SizedBox(height: 14), pw.TableHelper.fromTextArray(data: [['Summary', 'Amount'], ['Total budget', cash(totals['budget']!)], ['Total deposits', cash(totals['deposits']!)], ['Total expenses', cash(totals['expenses']!)], ['Available cash', cash(totals['balance']!)] ]), pw.SizedBox(height: 18), pw.Text('Member balances', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)), pw.TableHelper.fromTextArray(data: [['Member', 'Budget', 'Deposited', 'Shared', 'Personal'], ...members.map((m) => [m['name'], cash((m['budget'] as num).toDouble()), cash((m['deposited'] as num).toDouble()), cash((m['shared'] as num).toDouble()), cash((m['personal'] as num).toDouble())])]), pw.SizedBox(height: 18), pw.Text('Expenses', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)), pw.TableHelper.fromTextArray(data: [['Description', 'Category', 'Date', 'Type', 'Amount'], ...expenses.map((e) => [e['title'], e['category'], dateLabel(e['date'] as String), e['type'], cash((e['amount'] as num).toDouble())])]), pw.SizedBox(height: 18), pw.Text('Deposits', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)), pw.TableHelper.fromTextArray(data: [['Member', 'Date', 'Note', 'Amount'], ...deposits.map((d) => [d['member_name'], dateLabel(d['date'] as String), d['note'] ?? '', cash((d['amount'] as num).toDouble())])]) ])); await Printing.layoutPdf(onLayout: (_) async => doc.save()); }
 
-class SettingsPage extends StatelessWidget { const SettingsPage({super.key}); @override Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [Card(child: ListTile(leading: const Icon(Icons.backup), title: const Text('Backup tour data'), subtitle: const Text('Share a copy of your local database.'), onTap: () => backupDatabase(context))), Card(child: ListTile(leading: const Icon(Icons.restore), title: const Text('Restore tour data'), subtitle: const Text('Replace current data from a Touropia backup.'), onTap: () => restoreDatabase(context))), Card(child: const ListTile(leading: Icon(Icons.lock_outline), title: Text('Privacy'), subtitle: Text('Touropia stores data locally. No account or cloud connection is used.'))), const Card(child: ListTile(leading: Icon(Icons.info_outline), title: Text('About Touropia'), subtitle: Text('Offline Tour Management • Version 1.0.0'))) ]); }
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.backup),
+              title: const Text('Backup tour data'),
+              subtitle: const Text('Share a copy of your local database.'),
+              onTap: () => backupDatabase(context),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.restore),
+              title: const Text('Restore tour data'),
+              subtitle: const Text('Replace current data from a Touropia backup.'),
+              onTap: () => restoreDatabase(context),
+            ),
+          ),
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.lock_outline),
+              title: Text('Privacy'),
+              subtitle: Text('Touropia stores data locally. No account or cloud connection is used.'),
+            ),
+          ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.info_outline, color: accent),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'About Touropia',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'WHY THIS APP IS IMPORTANT',
+                    style: TextStyle(color: accent, fontWeight: FontWeight.w800, letterSpacing: 0.5),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Touropia makes tour management easier, more organized, and transparent. It helps keep track of members, individual budgets, deposits, shared and personal expenses, bookings, and the remaining tour balance in one place. Because all information is stored locally on your device, you can manage your tour without an internet connection or an online account.',
+                    style: TextStyle(color: Colors.white70, height: 1.5),
+                  ),
+                  const SizedBox(height: 20),
+                  const Divider(color: Colors.white24),
+                  const SizedBox(height: 12),
+                  const Center(
+                    child: Column(
+                      children: [
+                        Text(
+                          'Developed by Senpai (MD Ozaer)',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                        ),
+                        SizedBox(height: 5),
+                        Text(
+                          'FEC CSE',
+                          style: TextStyle(color: accent, fontWeight: FontWeight.w600),
+                        ),
+                        SizedBox(height: 10),
+                        Text(
+                          'Touropia • Offline Tour Management • Version 1.0.0',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white38, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+}
 Future<void> backupDatabase(BuildContext context) async { try { final db = await Store.db; await db.execute('PRAGMA wal_checkpoint(FULL)'); final source = File(p.join(await getDatabasesPath(), 'touropia.db')); final dir = await getTemporaryDirectory(); final output = File(p.join(dir.path, 'touropia-backup-${DateTime.now().millisecondsSinceEpoch}.db')); await source.copy(output.path); await Share.shareXFiles([XFile(output.path, mimeType: 'application/x-sqlite3')], text: 'Touropia data backup'); } catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Backup failed: $e'))); } }
 Future<void> restoreDatabase(BuildContext context) async { if (!await confirm(context, 'Restoring replaces all current tours and records. Continue?')) return; try { final result = await FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false); if (result == null || result.files.single.path == null) return; final selected = File(result.files.single.path!); final tempPath = p.join(await getDatabasesPath(), 'touropia-restore-check.db'); final check = await openDatabase(tempPath); final tables = await check.rawQuery("SELECT name FROM sqlite_master WHERE type='table'"); await check.close(); await File(tempPath).delete(); final names = tables.map((e) => e['name']).toSet(); if (!names.containsAll(['tours','members','deposits','expenses','expense_shares','bookings'])) throw Exception('This file is not a valid Touropia backup.'); final current = await Store.db; await current.execute('PRAGMA wal_checkpoint(FULL)'); await current.close(); Store._db = null; final target = File(p.join(await getDatabasesPath(), 'touropia.db')); final wal = File('${target.path}-wal'), shm = File('${target.path}-shm'); if (await wal.exists()) await wal.delete(); if (await shm.exists()) await shm.delete(); await selected.copy(target.path); await AppState.instance.reload(); if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Backup restored successfully.'))); } catch (e) { Store._db = null; await AppState.instance.reload(); if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restore failed: $e'))); } }
 
