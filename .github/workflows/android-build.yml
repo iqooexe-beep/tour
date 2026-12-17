@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build Touropia APK
     runs-on: ubuntu-latest
 
     steps:
@@ -34,7 +34,44 @@ jobs:
       - name: Generate Android platform
         run: flutter create --platforms=android --project-name touropia .
 
-      - name: Remove invalid placeholder tests
+      - name: Set Android compile SDK to 36
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          files = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          found = False
+
+          for file in files:
+              if not file.exists():
+                  continue
+
+              content = file.read_text()
+
+              replacements = [
+                  ("compileSdk = flutter.compileSdkVersion", "compileSdk = 36"),
+                  ("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 36"),
+              ]
+
+              for old, new in replacements:
+                  if old in content:
+                      content = content.replace(old, new)
+                      found = True
+
+              file.write_text(content)
+
+          if not found:
+              raise SystemExit("Could not find Android compileSdk setting.")
+
+          print("Android compileSdk successfully set to 36.")
+          PY
+
+      - name: Remove placeholder tests
         run: rm -rf test
 
       - name: Install dependencies
