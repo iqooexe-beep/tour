@@ -27,9 +27,9 @@ class Store {
   static Future<Database> get db async {
     if (_db != null) return _db!;
     final path = p.join(await getDatabasesPath(), 'touropia.db');
-    _db = await openDatabase(path, version: 1, onConfigure: (d) async => d.execute('PRAGMA foreign_keys = ON'), onCreate: (d, v) async {
+    _db = await openDatabase(path, version: 1, onConfigure: (d) async => d.execute('PRAGMA foreign_keys = ON'), onOpen: (d) async { await d.execute('CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)'); }, onCreate: (d, v) async {
       await d.execute('CREATE TABLE tours(id TEXT PRIMARY KEY, name TEXT NOT NULL, destination TEXT NOT NULL DEFAULT "", start_date TEXT, end_date TEXT, created_at TEXT NOT NULL)');
-      await d.execute('CREATE TABLE members(id TEXT PRIMARY KEY, tour_id TEXT NOT NULL REFERENCES tours(id) ON DELETE CASCADE, name TEXT NOT NULL, phone TEXT, budget REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL)');
+      await d.execute('CREATE TABLE members(id TEXT PRIMARY KEY, tour_id TEXT NOT NULL REFERENCES tours(id) ON DELETE CASCADE, name TEXT NOT NULL, phone TEXT, created_at TEXT NOT NULL)');
       await d.execute('CREATE TABLE deposits(id TEXT PRIMARY KEY, tour_id TEXT NOT NULL REFERENCES tours(id) ON DELETE CASCADE, member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE, amount REAL NOT NULL CHECK(amount > 0), date TEXT NOT NULL, note TEXT)');
       await d.execute('CREATE TABLE expenses(id TEXT PRIMARY KEY, tour_id TEXT NOT NULL REFERENCES tours(id) ON DELETE CASCADE, title TEXT NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL CHECK(amount > 0), date TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ("shared","individual")), note TEXT, member_id TEXT REFERENCES members(id) ON DELETE CASCADE)');
       await d.execute('CREATE TABLE expense_shares(id TEXT PRIMARY KEY, expense_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE CASCADE, member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE, amount REAL NOT NULL CHECK(amount >= 0))');
@@ -41,13 +41,16 @@ class Store {
     return _db!;
   }
   static Future<List<Map<String, dynamic>>> query(String sql, [List<Object?> args = const []]) async => (await db).rawQuery(sql, args);
+  static Future<String> getTheme() async { final rows = await query('SELECT value FROM app_settings WHERE key=?', ['theme']); return rows.isEmpty ? 'dark' : rows.first['value'] as String; }
+  static Future<void> saveTheme(String value) async { await (await db).insert('app_settings', {'key': 'theme', 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace); }
   static Future<void> createTour(String name, String destination, String? start, String? end) async {
     final d = await db; final id = _id.v4();
     await d.insert('tours', {'id': id, 'name': name, 'destination': destination, 'start_date': start, 'end_date': end, 'created_at': nowIso()});
     AppState.instance.activeTourId = id; await AppState.instance.reload();
   }
-  static Future<void> addMember(String name, String phone, double budget) async {
-    await (await db).insert('members', {'id': _id.v4(), 'tour_id': AppState.instance.activeTourId, 'name': name, 'phone': phone, 'budget': budget, 'created_at': nowIso()});
+  static Future<void> addMember(String name, String phone) async {
+    // Insert only member identity fields; no budget is part of the app model.
+    await (await db).insert('members', {'id': _id.v4(), 'tour_id': AppState.instance.activeTourId, 'name': name, 'phone': phone, 'created_at': nowIso()});
     await AppState.instance.reload();
   }
   static Future<void> addDeposit(String memberId, double amount, DateTime date, String note) async {
@@ -88,7 +91,9 @@ class Store {
 
 class AppState extends ChangeNotifier {
   AppState._(); static final instance = AppState._();
-  List<Map<String, dynamic>> tours = []; String? activeTourId;
+  List<Map<String, dynamic>> tours = []; String? activeTourId; String themeMode = 'dark';
+  Future<void> loadTheme() async { themeMode = await Store.getTheme(); notifyListeners(); }
+  Future<void> setTheme(String value) async { if (!['light', 'dark', 'black'].contains(value)) return; themeMode = value; await Store.saveTheme(value); notifyListeners(); }
   Map<String, dynamic>? get tour { for (final t in tours) { if (t['id'] == activeTourId) return t; } return null; }
   Future<void> reload() async { tours = await Store.query('SELECT * FROM tours ORDER BY created_at DESC'); if (!tours.any((t) => t['id'] == activeTourId)) activeTourId = tours.isEmpty ? null : tours.first['id'] as String; notifyListeners(); }
 }
@@ -98,17 +103,16 @@ Future<List<Map<String, dynamic>>> getDeposits() => Store.query('SELECT d.*,m.na
 Future<List<Map<String, dynamic>>> getExpenses() => Store.query('SELECT e.*, m.name AS member_name FROM expenses AS e LEFT JOIN members AS m ON m.id = e.member_id WHERE e.tour_id=? ORDER BY e.date DESC', [AppState.instance.activeTourId]);
 Future<List<Map<String, dynamic>>> getBookings() => Store.query('SELECT * FROM bookings WHERE tour_id=? ORDER BY date DESC', [AppState.instance.activeTourId]);
 Future<Map<String, double>> getTotals() async {
-  final id = AppState.instance.activeTourId; if (id == null) return {'budget': 0, 'deposits': 0, 'expenses': 0, 'balance': 0};
-  final r = await Store.query('SELECT (SELECT COALESCE(SUM(budget),0) FROM members WHERE tour_id=?) budget, (SELECT COALESCE(SUM(amount),0) FROM deposits WHERE tour_id=?) deposits, (SELECT COALESCE(SUM(amount),0) FROM expenses WHERE tour_id=?) expenses', [id, id, id]);
-  final row = r.first; final budget = (row['budget'] as num).toDouble(), deposits = (row['deposits'] as num).toDouble(), expenses = (row['expenses'] as num).toDouble();
-  return {'budget': budget, 'deposits': deposits, 'expenses': expenses, 'balance': deposits - expenses};
+  final id = AppState.instance.activeTourId; if (id == null) return {'deposits': 0, 'expenses': 0, 'balance': 0};
+  final r = await Store.query('SELECT (SELECT COALESCE(SUM(amount),0) FROM deposits WHERE tour_id=?) deposits, (SELECT COALESCE(SUM(amount),0) FROM expenses WHERE tour_id=?) expenses', [id, id]);
+  final row = r.first; final deposits = (row['deposits'] as num).toDouble(), expenses = (row['expenses'] as num).toDouble();
+  return {'deposits': deposits, 'expenses': expenses, 'balance': deposits - expenses};
 }
 Future<List<Map<String, dynamic>>> getMemberLedger() => Store.query('''
   SELECT
     m.id,
     m.name,
     m.phone,
-    m.budget,
     COALESCE(d.deposited, 0) AS deposited,
     COALESCE(s.shared, 0) AS shared,
     COALESCE(i.personal, 0) AS personal
@@ -136,21 +140,153 @@ Future<List<Map<String, dynamic>>> getMemberLedger() => Store.query('''
   ORDER BY m.name
 ''', [AppState.instance.activeTourId]);
 
-void main() async { WidgetsFlutterBinding.ensureInitialized(); await AppState.instance.reload(); runApp(const TouropiaApp()); }
-class TouropiaApp extends StatelessWidget { const TouropiaApp({super.key}); @override Widget build(BuildContext context) => MaterialApp(title: appName, debugShowCheckedModeBanner: false, theme: ThemeData(useMaterial3: true, brightness: Brightness.dark, scaffoldBackgroundColor: bg, colorScheme: ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark), appBarTheme: const AppBarTheme(backgroundColor: bg, elevation: 0), cardTheme: CardThemeData(color: panel, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18))), inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: const Color(0xFF172B42), contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17), border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: BorderSide.none))), home: const AppShell()); }
-
-class AppShell extends StatefulWidget { const AppShell({super.key}); @override State<AppShell> createState() => _AppShellState(); }
-class _AppShellState extends State<AppShell> { String section = 'Home';
-  @override Widget build(BuildContext context) => AnimatedBuilder(animation: AppState.instance, builder: (context, _) {
-    final pages = <String, Widget>{'Home': const HomePage(), 'Deposit': const DepositPage(), 'Members': const MembersPage(), 'Expenses & Bookings': const ExpensePage(individual: false), 'Individual Expenses': const ExpensePage(individual: true), 'Reports': const ReportsPage(), 'Settings': const SettingsPage()};
-    return Scaffold(appBar: AppBar(title: Text(section, style: const TextStyle(fontWeight: FontWeight.w800)), actions: [if (AppState.instance.tours.isNotEmpty) PopupMenuButton<String>(icon: const Icon(Icons.swap_horiz), onSelected: (id) async { AppState.instance.activeTourId = id; await AppState.instance.reload(); setState(() => section = 'Home'); }, itemBuilder: (_) => AppState.instance.tours.map((t) => PopupMenuItem(value: t['id'] as String, child: Text(t['name'] as String))).toList()), IconButton(tooltip: 'New tour', onPressed: () => showTourDialog(context), icon: const Icon(Icons.add_circle_outline))]),
-      drawer: Drawer(backgroundColor: const Color(0xFF0D1B2C), child: SafeArea(child: Column(children: [const Padding(padding: EdgeInsets.all(22), child: Row(children: [Icon(Icons.travel_explore, color: accent, size: 34), SizedBox(width: 12), Text('TOUROPIA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 21, letterSpacing: 2))])), if (AppState.instance.tour != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 18), child: Text(AppState.instance.tour!['name'] as String, style: const TextStyle(color: accent))), const Divider(), Expanded(child: ListView(children: [ _drawerItem(Icons.home, 'Home'), _drawerItem(Icons.account_balance_wallet, 'Deposit'), _drawerItem(Icons.people, 'Members'), _drawerItem(Icons.receipt_long, 'Expenses & Bookings'), _drawerItem(Icons.person_pin, 'Individual Expenses'), _drawerItem(Icons.analytics, 'Reports'), _drawerItem(Icons.settings, 'Settings') ])), const Padding(padding: EdgeInsets.all(16), child: Text('100% offline • Stored on this device', style: TextStyle(color: Colors.white38)))]))),
-      body: pages[section]!, bottomNavigationBar: NavigationBar(backgroundColor: const Color(0xFF0D1B2C), selectedIndex: section == 'Deposit' ? 1 : 0, onDestinationSelected: (i) => setState(() => section = i == 0 ? 'Home' : 'Deposit'), destinations: const [NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'), NavigationDestination(icon: Icon(Icons.wallet_outlined), selectedIcon: Icon(Icons.wallet), label: 'Deposit') ]));
-  });
-  Widget _drawerItem(IconData icon, String label) => ListTile(leading: Icon(icon, color: section == label ? accent : Colors.white70), title: Text(label), selected: section == label, onTap: () { Navigator.pop(context); setState(() => section = label); });
+void main() async { WidgetsFlutterBinding.ensureInitialized(); await AppState.instance.reload(); await AppState.instance.loadTheme(); runApp(const TouropiaApp()); }
+ThemeData buildTouropiaTheme(String mode) {
+  final isLight = mode == 'light';
+  final isBlack = mode == 'black';
+  final brightness = isLight ? Brightness.light : Brightness.dark;
+  final background = isLight ? const Color(0xFFF3F6FA) : (isBlack ? const Color(0xFF000000) : bg);
+  final surface = isLight ? const Color(0xFFFFFFFF) : (isBlack ? const Color(0xFF101010) : panel);
+  final input = isLight ? const Color(0xFFE9EEF5) : (isBlack ? const Color(0xFF191919) : const Color(0xFF172B42));
+  final scheme = ColorScheme.fromSeed(seedColor: accent, brightness: brightness, surface: surface);
+  return ThemeData(useMaterial3: true, brightness: brightness, scaffoldBackgroundColor: background, colorScheme: scheme, appBarTheme: AppBarTheme(backgroundColor: background, foregroundColor: scheme.onSurface, elevation: 0), drawerTheme: DrawerThemeData(backgroundColor: surface), navigationBarTheme: NavigationBarThemeData(backgroundColor: surface, indicatorColor: accent.withValues(alpha: isLight ? .18 : .20)), cardTheme: CardThemeData(color: surface, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18))), inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: input, contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17), border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: BorderSide.none)));
+}
+class TouropiaApp extends StatelessWidget {
+  const TouropiaApp({super.key});
+  @override Widget build(BuildContext context) => AnimatedBuilder(animation: AppState.instance, builder: (context, _) => MaterialApp(title: appName, debugShowCheckedModeBanner: false, theme: buildTouropiaTheme(AppState.instance.themeMode), home: const AppShell()));
 }
 
-class EmptyTour extends StatelessWidget { const EmptyTour({super.key}); @override Widget build(BuildContext context) => Center(child: Padding(padding: const EdgeInsets.all(28), child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.explore_outlined, size: 72, color: accent), const SizedBox(height: 18), const Text('Your next journey starts here', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)), const SizedBox(height: 8), const Text('Create a tour, add your members and start tracking every taka — all offline.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60)), const SizedBox(height: 22), FilledButton.icon(onPressed: () => showTourDialog(context), icon: const Icon(Icons.add), label: const Text('Create your first tour'))]))); }
+class AppShell extends StatefulWidget { const AppShell({super.key}); @override State<AppShell> createState() => _AppShellState(); }
+class _AppShellState extends State<AppShell> {
+  String section = 'Home';
+  final List<String> _sectionHistory = [];
+
+  void _openSection(String nextSection) {
+    if (nextSection == section) return;
+    setState(() {
+      _sectionHistory.add(section);
+      section = nextSection;
+    });
+  }
+
+  void _goBackWithinApp() {
+    if (_sectionHistory.isEmpty) return;
+    setState(() {
+      section = _sectionHistory.removeLast();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: AppState.instance,
+        builder: (context, _) {
+          final pages = <String, Widget>{
+            'Home': const HomePage(),
+            'Deposit': const DepositPage(),
+            'Members': const MembersPage(),
+            'Expenses & Bookings': const ExpensePage(individual: false),
+            'Individual Expenses': const ExpensePage(individual: true),
+            'Reports': const ReportsPage(),
+            'Settings': const SettingsPage(),
+          };
+
+          return PopScope(
+            canPop: _sectionHistory.isEmpty,
+            onPopInvokedWithResult: (didPop, result) {
+              if (!didPop && _sectionHistory.isNotEmpty) {
+                _goBackWithinApp();
+              }
+            },
+            child: Scaffold(
+              appBar: AppBar(
+                title: Text(section, style: const TextStyle(fontWeight: FontWeight.w800)),
+                actions: [
+                  if (AppState.instance.tours.isNotEmpty)
+                    PopupMenuButton<String>(
+                      icon: const Icon(Icons.swap_horiz),
+                      onSelected: (id) async {
+                        AppState.instance.activeTourId = id;
+                        await AppState.instance.reload();
+                        if (!mounted) return;
+                        setState(() {
+                          _sectionHistory.clear();
+                          section = 'Home';
+                        });
+                      },
+                      itemBuilder: (_) => AppState.instance.tours
+                          .map((t) => PopupMenuItem(value: t['id'] as String, child: Text(t['name'] as String)))
+                          .toList(),
+                    ),
+                  IconButton(
+                    tooltip: 'New tour',
+                    onPressed: () => showTourDialog(context),
+                    icon: const Icon(Icons.add_circle_outline),
+                  ),
+                ],
+              ),
+              drawer: Drawer(
+                child: SafeArea(
+                  child: Column(
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.all(22),
+                        child: Row(children: [
+                          Icon(Icons.travel_explore, color: accent, size: 34),
+                          SizedBox(width: 12),
+                          Text('TOUROPIA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 21, letterSpacing: 2)),
+                        ]),
+                      ),
+                      if (AppState.instance.tour != null)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          child: Text(AppState.instance.tour!['name'] as String, style: const TextStyle(color: accent)),
+                        ),
+                      const Divider(),
+                      Expanded(
+                        child: ListView(children: [
+                          _drawerItem(Icons.home, 'Home'),
+                          _drawerItem(Icons.account_balance_wallet, 'Deposit'),
+                          _drawerItem(Icons.people, 'Members'),
+                          _drawerItem(Icons.receipt_long, 'Expenses & Bookings'),
+                          _drawerItem(Icons.person_pin, 'Individual Expenses'),
+                          _drawerItem(Icons.analytics, 'Reports'),
+                          _drawerItem(Icons.settings, 'Settings'),
+                        ]),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text('100% offline • Stored on this device', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .45))),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              body: pages[section]!,
+              bottomNavigationBar: NavigationBar(
+                selectedIndex: section == 'Deposit' ? 1 : 0,
+                onDestinationSelected: (i) => _openSection(i == 0 ? 'Home' : 'Deposit'),
+                destinations: const [
+                  NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
+                  NavigationDestination(icon: Icon(Icons.wallet_outlined), selectedIcon: Icon(Icons.wallet), label: 'Deposit'),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+
+  Widget _drawerItem(IconData icon, String label) => ListTile(
+        leading: Icon(icon, color: section == label ? accent : Theme.of(context).colorScheme.onSurface.withValues(alpha: .72)),
+        title: Text(label),
+        selected: section == label,
+        onTap: () {
+          Navigator.pop(context);
+          _openSection(label);
+        },
+      );
+}
+
+class EmptyTour extends StatelessWidget { const EmptyTour({super.key}); @override Widget build(BuildContext context) => Center(child: Padding(padding: const EdgeInsets.all(28), child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.explore_outlined, size: 72, color: accent), const SizedBox(height: 18), const Text('Your next journey starts here', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)), const SizedBox(height: 8), Text('Create a tour, add your members and start tracking every taka — all offline.', textAlign: TextAlign.center, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .60))), const SizedBox(height: 22), FilledButton.icon(onPressed: () => showTourDialog(context), icon: const Icon(Icons.add), label: const Text('Create your first tour'))]))); }
 
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -172,7 +308,7 @@ class HomePage extends StatelessWidget {
             Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF123D55), Color(0xFF102137)]), borderRadius: BorderRadius.circular(22)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(AppState.instance.tour!['destination'] as String? ?? '', style: const TextStyle(color: accent)), const SizedBox(height: 5), Text(AppState.instance.tour!['name'] as String, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)), const SizedBox(height: 16), const Text('AVAILABLE TOUR CASH', style: TextStyle(color: Colors.white70, letterSpacing: 1.2, fontSize: 11)), Text(cash(t['balance']!), style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, color: accent))]),
             ),
             const SizedBox(height: 14),
-            GridView.count(crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.65, children: [_stat('Total budget', t['budget']!, Icons.flag), _stat('Total collected', t['deposits']!, Icons.savings), _stat('Total expenses', t['expenses']!, Icons.receipt_long), _stat('Members', members.length.toDouble(), Icons.people, isCount: true)]),
+            GridView.count(crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.65, children: [_stat('Total collected', t['deposits']!, Icons.savings), _stat('Total expenses', t['expenses']!, Icons.receipt_long), _stat('Members', members.length.toDouble(), Icons.people, isCount: true)]),
             const SizedBox(height: 18),
             _sectionTitle('Member overview'),
             if (members.isEmpty) const _EmptyLine('Add members to see individual balances.') else ...members.take(5).map((m) {
@@ -190,9 +326,9 @@ class HomePage extends StatelessWidget {
     );
   }
 }
-Widget _stat(String label, num value, IconData icon, {bool isCount = false}) => Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Icon(icon, color: accent), Text(isCount ? value.toInt().toString() : cash(value), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)), Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12))])));
+Widget _stat(String label, num value, IconData icon, {bool isCount = false}) => Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Icon(icon, color: accent), Text(isCount ? value.toInt().toString() : cash(value), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)), Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .60), fontSize: 12))])));
 Widget _sectionTitle(String title) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)));
-class _EmptyLine extends StatelessWidget { final String text; const _EmptyLine(this.text); @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(text, style: const TextStyle(color: Colors.white54))); }
+class _EmptyLine extends StatelessWidget { final String text; const _EmptyLine(this.text); @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(text, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .54)))); }
 
 class TxnTile extends StatelessWidget { final String title, subtitle; final double amount; final VoidCallback? onDelete; const TxnTile({super.key, required this.title, required this.subtitle, required this.amount, this.onDelete}); @override Widget build(BuildContext context) => Card(child: ListTile(leading: CircleAvatar(backgroundColor: amount < 0 ? Colors.orange.withValues(alpha: .13) : accent.withValues(alpha: .13), child: Icon(amount < 0 ? Icons.south_west : Icons.north_east, color: amount < 0 ? Colors.orange : accent)), title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis), subtitle: Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text(cash(amount.abs()), style: TextStyle(fontWeight: FontWeight.bold, color: amount < 0 ? Colors.orange : accent)), if (onDelete != null) PopupMenuButton<String>(onSelected: (_) => onDelete!(), itemBuilder: (_) => const [PopupMenuItem(value: 'delete', child: Text('Delete'))])]))); }
 
@@ -223,7 +359,6 @@ class _MembersPageState extends State<MembersPage> {
 }
 
 Future<void> showMemberDetails(BuildContext context, Map<String, dynamic> member) async {
-  final budget = (member['budget'] as num).toDouble();
   final deposited = (member['deposited'] as num).toDouble();
   final shared = (member['shared'] as num).toDouble();
   final personal = (member['personal'] as num).toDouble();
@@ -232,13 +367,11 @@ Future<void> showMemberDetails(BuildContext context, Map<String, dynamic> member
   await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
     title: Text(member['name'] as String),
     content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      _memberDetailRow('Individual budget', budget),
       _memberDetailRow('Total deposited', deposited),
       _memberDetailRow('Shared expense share', shared),
       _memberDetailRow('Personal expenses', personal),
       const Divider(),
       _memberDetailRow('Remaining balance', remaining, emphasize: true),
-      _memberDetailRow('Budget remaining', budget - spent),
       if ((member['phone'] as String?)?.trim().isNotEmpty == true) ListTile(contentPadding: EdgeInsets.zero, title: const Text('Phone'), trailing: Text(member['phone'] as String)),
     ])),
     actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close'))],
@@ -305,7 +438,6 @@ class ReportsPage extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: [
             Card(child: Column(children: [
-              _reportRow('Total member budget', totals['budget']!),
               _reportRow('Total collected', totals['deposits']!),
               _reportRow('Total expenses', totals['expenses']!),
               _reportRow('Available tour cash', totals['balance']!),
@@ -317,7 +449,7 @@ class ReportsPage extends StatelessWidget {
               final spent = (member['shared'] as num).toDouble() + (member['personal'] as num).toDouble();
               return Card(child: ListTile(
                 title: Text(member['name'] as String),
-                subtitle: Text("Budget ${cash((member['budget'] as num).toDouble())} • Spent ${cash(spent)}"),
+                subtitle: Text('Deposited ${cash(deposited)} • Spent ${cash(spent)}'),
                 trailing: Text(cash(deposited - spent), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
               ));
             }),
@@ -349,7 +481,6 @@ Future<void> makePdf(Map<String, double> totals, List<Map<String, dynamic>> memb
       pw.SizedBox(height: 14),
       pw.TableHelper.fromTextArray(data: [
         ['Summary', 'Amount'],
-        ['Total budget', _pdfAmount(totals['budget']!)],
         ['Total deposits', _pdfAmount(totals['deposits']!)],
         ['Total expenses', _pdfAmount(totals['expenses']!)],
         ['Available cash', _pdfAmount(totals['balance']!)],
@@ -357,8 +488,8 @@ Future<void> makePdf(Map<String, double> totals, List<Map<String, dynamic>> memb
       pw.SizedBox(height: 18),
       pw.Text('Member balances', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)),
       pw.TableHelper.fromTextArray(data: [
-        ['Member', 'Budget', 'Deposited', 'Shared', 'Personal'],
-        ...members.map((m) => [m['name'], _pdfAmount((m['budget'] as num).toDouble()), _pdfAmount((m['deposited'] as num).toDouble()), _pdfAmount((m['shared'] as num).toDouble()), _pdfAmount((m['personal'] as num).toDouble())]),
+        ['Member', 'Deposited', 'Shared expenses', 'Personal expenses', 'Balance'],
+        ...members.map((m) => [m['name'], _pdfAmount((m['deposited'] as num).toDouble()), _pdfAmount((m['shared'] as num).toDouble()), _pdfAmount((m['personal'] as num).toDouble()), _pdfAmount((m['deposited'] as num).toDouble() - (m['shared'] as num).toDouble() - (m['personal'] as num).toDouble())]),
       ]),
       pw.SizedBox(height: 18),
       pw.Text('Expenses', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)),
@@ -384,27 +515,38 @@ class SettingsPage extends StatelessWidget {
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(16),
     children: [
+      Card(child: Padding(padding: const EdgeInsets.fromLTRB(16, 14, 16, 8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Appearance', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 6),
+        const Text('Choose how Touropia looks on this device.'),
+        const SizedBox(height: 8),
+        RadioListTile<String>(contentPadding: EdgeInsets.zero, value: 'light', groupValue: AppState.instance.themeMode, onChanged: (v) { if (v != null) AppState.instance.setTheme(v); }, title: const Text('White theme'), secondary: const Icon(Icons.light_mode_outlined)),
+        RadioListTile<String>(contentPadding: EdgeInsets.zero, value: 'dark', groupValue: AppState.instance.themeMode, onChanged: (v) { if (v != null) AppState.instance.setTheme(v); }, title: const Text('Current theme'), secondary: const Icon(Icons.dark_mode_outlined)),
+        RadioListTile<String>(contentPadding: EdgeInsets.zero, value: 'black', groupValue: AppState.instance.themeMode, onChanged: (v) { if (v != null) AppState.instance.setTheme(v); }, title: const Text('Black theme'), secondary: const Icon(Icons.brightness_2_outlined)),
+      ]))),
       Card(child: ListTile(leading: const Icon(Icons.backup), title: const Text('Backup tour data'), subtitle: const Text('Share a copy of your local database.'), onTap: () => backupDatabase(context))),
       Card(child: ListTile(leading: const Icon(Icons.restore), title: const Text('Restore tour data'), subtitle: const Text('Replace current data from a Touropia backup.'), onTap: () => restoreDatabase(context))),
-      const Card(child: ListTile(leading: Icon(Icons.lock_outline), title: Text('Privacy'), subtitle: Text('Touropia stores data locally. No account or cloud connection is used.'))),
+      Card(child: ListTile(leading: const Icon(Icons.lock_outline), title: const Text('Privacy'), subtitle: const Text('Touropia stores data locally. No account or cloud connection is used.'))),
       Card(child: ListTile(leading: const Icon(Icons.info_outline, color: accent), title: const Text('About Touropia'), subtitle: const Text('Tap to read about the app'), trailing: const Icon(Icons.open_in_new), onTap: () => _showTouropiaAbout(context))),
     ],
   );
 }
 
 Future<void> _showTouropiaAbout(BuildContext context) async {
+  final foreground = Theme.of(context).colorScheme.onSurface;
   await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
     title: const Text('About Touropia'),
-    content: const SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('WHY THIS APP IS IMPORTANT', style: TextStyle(color: accent, fontWeight: FontWeight.w800, letterSpacing: 0.5)),
-      SizedBox(height: 10),
-      Text('Touropia makes tour management easier, more organized, and transparent. It helps keep track of members, individual budgets, deposits, shared and personal expenses, bookings, and the remaining tour balance in one place. Because all information is stored locally on your device, you can manage your tour without an internet connection or an online account.', style: TextStyle(color: Colors.white70, height: 1.5)),
-      SizedBox(height: 20), Divider(color: Colors.white24), SizedBox(height: 12),
-      Center(child: Column(children: [Text('Developed by Senpai (MD Ozaer)', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)), SizedBox(height: 5), Text('FEC CSE', style: TextStyle(color: accent, fontWeight: FontWeight.w600)), SizedBox(height: 10), Text('Touropia - Offline Tour Management - Version 1.0.0', textAlign: TextAlign.center, style: TextStyle(color: Colors.white38, fontSize: 11))])),
+    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('WHY THIS APP IS IMPORTANT', style: TextStyle(color: accent, fontWeight: FontWeight.w800, letterSpacing: 0.5)),
+      const SizedBox(height: 10),
+      Text("Touropia makes tour management easier, more organized, and transparent. It helps keep track of members, deposits, shared and personal expenses, bookings, and each member's remaining balance in one place. Because all information is stored locally on your device, you can manage your tour without an internet connection or an online account.", style: TextStyle(color: foreground.withValues(alpha: .78), height: 1.5)),
+      const SizedBox(height: 20), Divider(color: foreground.withValues(alpha: .18)), const SizedBox(height: 12),
+      Center(child: Column(children: [const Text('Developed by Senpai (MD Ozaer)', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)), const SizedBox(height: 5), const Text('FEC CSE', style: TextStyle(color: accent, fontWeight: FontWeight.w600)), const SizedBox(height: 10), Text('Touropia - Offline Tour Management - Version 1.0.0', textAlign: TextAlign.center, style: TextStyle(color: foreground.withValues(alpha: .48), fontSize: 11))])),
     ])),
     actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close'))],
   ));
 }
+
 Future<void> backupDatabase(BuildContext context) async {
   try {
     final db = await Store.db;
@@ -468,7 +610,36 @@ Future<void> restoreDatabase(BuildContext context) async {
 }
 
 Future<void> showTourDialog(BuildContext context) async { final name = TextEditingController(), destination = TextEditingController(); DateTime? start, end; await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: const Text('Create a tour'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: name, decoration: const InputDecoration(labelText: 'Tour name *')), const SizedBox(height: 14), TextField(controller: destination, decoration: const InputDecoration(labelText: 'Destination')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2020), lastDate: DateTime(2100), initialDate: start ?? DateTime.now()); if (d != null) set(() => start = d); }, icon: const Icon(Icons.calendar_today), label: Text(start == null ? 'Start date (optional)' : 'Start: ${dateLabel(start!.toIso8601String())}')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: start ?? DateTime(2020), lastDate: DateTime(2100), initialDate: end ?? start ?? DateTime.now()); if (d != null) set(() => end = d); }, icon: const Icon(Icons.event), label: Text(end == null ? 'End date (optional)' : 'End: ${dateLabel(end!.toIso8601String())}'))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { if (name.text.trim().isEmpty) return; await Store.createTour(name.text.trim(), destination.text.trim(), start?.toIso8601String(), end?.toIso8601String()); if (c.mounted) Navigator.pop(c); }, child: const Text('Create'))]))); }
-Future<void> showMemberDialog(BuildContext context) async { final name = TextEditingController(), phone = TextEditingController(), budget = TextEditingController(text: '5000'); await showDialog(context: context, builder: (c) => AlertDialog(title: const Text('Add tour member'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: name, decoration: const InputDecoration(labelText: 'Member name *')), const SizedBox(height: 14), TextField(controller: phone, decoration: const InputDecoration(labelText: 'Phone (optional)'), keyboardType: TextInputType.phone), const SizedBox(height: 14), TextField(controller: budget, decoration: const InputDecoration(labelText: 'Individual budget (৳)'), keyboardType: const TextInputType.numberWithOptions(decimal: true))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final b = double.tryParse(budget.text) ?? -1; if (name.text.trim().isEmpty || b < 0) return; await Store.addMember(name.text.trim(), phone.text.trim(), b); if (c.mounted) Navigator.pop(c); }, child: const Text('Save member'))])); }
+Future<void> showMemberDialog(BuildContext context) async {
+  final name = TextEditingController();
+  final phone = TextEditingController();
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Add tour member'),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: name, decoration: const InputDecoration(labelText: 'Member name *')),
+          const SizedBox(height: 14),
+          TextField(controller: phone, decoration: const InputDecoration(labelText: 'Phone (optional)'), keyboardType: TextInputType.phone),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () async {
+            if (name.text.trim().isEmpty) return;
+            await Store.addMember(name.text.trim(), phone.text.trim());
+            if (dialogContext.mounted) Navigator.pop(dialogContext);
+          },
+          child: const Text('Save member'),
+        ),
+      ],
+    ),
+  );
+  name.dispose();
+  phone.dispose();
+}
 Future<void> showDepositDialog(BuildContext context) async {
   final members = await getMembers();
   if (members.isEmpty) {
@@ -529,6 +700,6 @@ Future<void> showDepositDialog(BuildContext context) async {
   noteController.dispose();
 }
 Future<void> showExpenseDialog(BuildContext context, bool individual) async { final ms = await getMembers(); if (ms.isEmpty) { await showInfo(context, 'Add members before recording expenses.'); return; } final title = TextEditingController(), amount = TextEditingController(), note = TextEditingController(); const categories = ['Hotel', 'Transport', 'Food', 'Boat', 'Fuel', 'Tickets', 'Shopping', 'Other']; String category = categories.first; final selected = <String>{}; if (individual) { selected.add(ms.first['id'] as String); } else { selected.addAll(ms.map((m) => m['id'] as String)); } DateTime date = DateTime.now(); await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: Text(individual ? 'Add individual expense' : 'Add shared expense'), content: SizedBox(width: double.maxFinite, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: title, decoration: const InputDecoration(labelText: 'Description *')), const SizedBox(height: 14), TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Amount (৳)')), const SizedBox(height: 14), DropdownButtonFormField<String>(value: category, items: categories.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => category = v!), decoration: const InputDecoration(labelText: 'Category')), const SizedBox(height: 14), TextField(controller: note, decoration: const InputDecoration(labelText: 'Note (optional)')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2000), lastDate: DateTime(2100), initialDate: date); if (d != null) set(() => date = d); }, icon: const Icon(Icons.calendar_today), label: Text(dateLabel(date.toIso8601String()))), const SizedBox(height: 8), Align(alignment: Alignment.centerLeft, child: Text(individual ? 'Charge to member' : 'Split equally among', style: const TextStyle(fontWeight: FontWeight.bold))), ...ms.map((m) => CheckboxListTile(dense: true, contentPadding: EdgeInsets.zero, value: selected.contains(m['id']), title: Text(m['name'] as String), onChanged: (v) => set(() { if (individual) { selected..clear(); if (v == true) selected.add(m['id'] as String); } else { if (v == true) { selected.add(m['id'] as String); } else { selected.remove(m['id']); } } }))) ]))), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final v = double.tryParse(amount.text) ?? 0; if (title.text.trim().isEmpty || v <= 0 || selected.isEmpty) return; await Store.addExpense(title: title.text.trim(), category: category, amount: v, date: date, type: individual ? 'individual' : 'shared', note: note.text.trim(), memberIds: selected.toList()); if (c.mounted) Navigator.pop(c); }, child: const Text('Save expense'))]))); }
-Future<void> showBookingDialog(BuildContext context) async { final ms = await getMembers(); if (ms.isEmpty) { await showInfo(context, 'Add members before adding a booking.'); return; } final title = TextEditingController(), amount = TextEditingController(), note = TextEditingController(); String kind = 'Hotel', status = 'Pending'; DateTime date = DateTime.now(); final selected = ms.map((m) => m['id'] as String).toList(); await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: const Text('Add booking'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: title, decoration: const InputDecoration(labelText: 'Booking / provider *')), const SizedBox(height: 14), DropdownButtonFormField<String>(value: kind, items: ['Hotel','Transport','Boat','Other'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => kind = v!), decoration: const InputDecoration(labelText: 'Type')), const SizedBox(height: 14), TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Cost (৳)')), const SizedBox(height: 14), DropdownButtonFormField<String>(value: status, items: ['Pending','Paid'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => status = v!), decoration: const InputDecoration(labelText: 'Payment status')), const SizedBox(height: 14), TextField(controller: note, decoration: const InputDecoration(labelText: 'Details')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2000), lastDate: DateTime(2100), initialDate: date); if (d != null) set(() => date = d); }, icon: const Icon(Icons.calendar_today), label: Text(dateLabel(date.toIso8601String()))), if (status == 'Paid') const Text('Paid booking will be recorded once as a shared expense across all current members.', style: TextStyle(color: Colors.white60, fontSize: 12))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final v = double.tryParse(amount.text) ?? 0; if (title.text.trim().isEmpty || v < 0) return; await Store.addBooking(title.text.trim(), kind, v, date, status, note.text.trim(), selected); if (c.mounted) Navigator.pop(c); }, child: const Text('Save booking'))]))); }
+Future<void> showBookingDialog(BuildContext context) async { final ms = await getMembers(); if (ms.isEmpty) { await showInfo(context, 'Add members before adding a booking.'); return; } final title = TextEditingController(), amount = TextEditingController(), note = TextEditingController(); String kind = 'Hotel', status = 'Pending'; DateTime date = DateTime.now(); final selected = ms.map((m) => m['id'] as String).toList(); await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: const Text('Add booking'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: title, decoration: const InputDecoration(labelText: 'Booking / provider *')), const SizedBox(height: 14), DropdownButtonFormField<String>(value: kind, items: ['Hotel','Transport','Boat','Other'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => kind = v!), decoration: const InputDecoration(labelText: 'Type')), const SizedBox(height: 14), TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Cost (৳)')), const SizedBox(height: 14), DropdownButtonFormField<String>(value: status, items: ['Pending','Paid'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => status = v!), decoration: const InputDecoration(labelText: 'Payment status')), const SizedBox(height: 14), TextField(controller: note, decoration: const InputDecoration(labelText: 'Details')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2000), lastDate: DateTime(2100), initialDate: date); if (d != null) set(() => date = d); }, icon: const Icon(Icons.calendar_today), label: Text(dateLabel(date.toIso8601String()))), if (status == 'Paid') Text('Paid booking will be recorded once as a shared expense across all current members.', style: TextStyle(color: Theme.of(c).colorScheme.onSurface.withValues(alpha: .60), fontSize: 12))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final v = double.tryParse(amount.text) ?? 0; if (title.text.trim().isEmpty || v < 0) return; await Store.addBooking(title.text.trim(), kind, v, date, status, note.text.trim(), selected); if (c.mounted) Navigator.pop(c); }, child: const Text('Save booking'))]))); }
 Future<bool> confirm(BuildContext context, String message) async => await showDialog<bool>(context: context, builder: (c) => AlertDialog(content: Text(message), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Continue'))])) ?? false;
 Future<void> showInfo(BuildContext context, String message) async { await showDialog<void>(context: context, builder: (c) => AlertDialog(content: Text(message), actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))])); }
