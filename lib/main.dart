@@ -95,7 +95,7 @@ class AppState extends ChangeNotifier {
 
 Future<List<Map<String, dynamic>>> getMembers() => Store.query('SELECT * FROM members WHERE tour_id=? ORDER BY name', [AppState.instance.activeTourId]);
 Future<List<Map<String, dynamic>>> getDeposits() => Store.query('SELECT d.*,m.name member_name FROM deposits d JOIN members m ON m.id=d.member_id WHERE d.tour_id=? ORDER BY d.date DESC', [AppState.instance.activeTourId]);
-Future<List<Map<String, dynamic>>> getExpenses() => Store.query('SELECT * FROM expenses WHERE tour_id=? ORDER BY date DESC', [AppState.instance.activeTourId]);
+Future<List<Map<String, dynamic>>> getExpenses() => Store.query('SELECT e.*, m.name AS member_name FROM expenses AS e LEFT JOIN members AS m ON m.id = e.member_id WHERE e.tour_id=? ORDER BY e.date DESC', [AppState.instance.activeTourId]);
 Future<List<Map<String, dynamic>>> getBookings() => Store.query('SELECT * FROM bookings WHERE tour_id=? ORDER BY date DESC', [AppState.instance.activeTourId]);
 Future<Map<String, double>> getTotals() async {
   final id = AppState.instance.activeTourId; if (id == null) return {'budget': 0, 'deposits': 0, 'expenses': 0, 'balance': 0};
@@ -142,9 +142,9 @@ class TouropiaApp extends StatelessWidget { const TouropiaApp({super.key}); @ove
 class AppShell extends StatefulWidget { const AppShell({super.key}); @override State<AppShell> createState() => _AppShellState(); }
 class _AppShellState extends State<AppShell> { String section = 'Home';
   @override Widget build(BuildContext context) => AnimatedBuilder(animation: AppState.instance, builder: (context, _) {
-    final pages = <String, Widget>{'Home': const HomePage(), 'Deposit': const DepositPage(), 'Members': const MembersPage(), 'Shared Expenses': const ExpensePage(individual: false), 'Individual Expenses': const ExpensePage(individual: true), 'Bookings': const BookingsPage(), 'Reports': const ReportsPage(), 'Settings': const SettingsPage()};
+    final pages = <String, Widget>{'Home': const HomePage(), 'Deposit': const DepositPage(), 'Members': const MembersPage(), 'Expenses & Bookings': const ExpensePage(individual: false), 'Individual Expenses': const ExpensePage(individual: true), 'Reports': const ReportsPage(), 'Settings': const SettingsPage()};
     return Scaffold(appBar: AppBar(title: Text(section, style: const TextStyle(fontWeight: FontWeight.w800)), actions: [if (AppState.instance.tours.isNotEmpty) PopupMenuButton<String>(icon: const Icon(Icons.swap_horiz), onSelected: (id) async { AppState.instance.activeTourId = id; await AppState.instance.reload(); setState(() => section = 'Home'); }, itemBuilder: (_) => AppState.instance.tours.map((t) => PopupMenuItem(value: t['id'] as String, child: Text(t['name'] as String))).toList()), IconButton(tooltip: 'New tour', onPressed: () => showTourDialog(context), icon: const Icon(Icons.add_circle_outline))]),
-      drawer: Drawer(backgroundColor: const Color(0xFF0D1B2C), child: SafeArea(child: Column(children: [const Padding(padding: EdgeInsets.all(22), child: Row(children: [Icon(Icons.travel_explore, color: accent, size: 34), SizedBox(width: 12), Text('TOUROPIA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 21, letterSpacing: 2))])), if (AppState.instance.tour != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 18), child: Text(AppState.instance.tour!['name'] as String, style: const TextStyle(color: accent))), const Divider(), Expanded(child: ListView(children: [ _drawerItem(Icons.home, 'Home'), _drawerItem(Icons.account_balance_wallet, 'Deposit'), _drawerItem(Icons.people, 'Members'), _drawerItem(Icons.receipt_long, 'Shared Expenses'), _drawerItem(Icons.person_pin, 'Individual Expenses'), _drawerItem(Icons.event_available, 'Bookings'), _drawerItem(Icons.analytics, 'Reports'), _drawerItem(Icons.settings, 'Settings') ])), const Padding(padding: EdgeInsets.all(16), child: Text('100% offline • Stored on this device', style: TextStyle(color: Colors.white38)))]))),
+      drawer: Drawer(backgroundColor: const Color(0xFF0D1B2C), child: SafeArea(child: Column(children: [const Padding(padding: EdgeInsets.all(22), child: Row(children: [Icon(Icons.travel_explore, color: accent, size: 34), SizedBox(width: 12), Text('TOUROPIA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 21, letterSpacing: 2))])), if (AppState.instance.tour != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 18), child: Text(AppState.instance.tour!['name'] as String, style: const TextStyle(color: accent))), const Divider(), Expanded(child: ListView(children: [ _drawerItem(Icons.home, 'Home'), _drawerItem(Icons.account_balance_wallet, 'Deposit'), _drawerItem(Icons.people, 'Members'), _drawerItem(Icons.receipt_long, 'Expenses & Bookings'), _drawerItem(Icons.person_pin, 'Individual Expenses'), _drawerItem(Icons.analytics, 'Reports'), _drawerItem(Icons.settings, 'Settings') ])), const Padding(padding: EdgeInsets.all(16), child: Text('100% offline • Stored on this device', style: TextStyle(color: Colors.white38)))]))),
       body: pages[section]!, bottomNavigationBar: NavigationBar(backgroundColor: const Color(0xFF0D1B2C), selectedIndex: section == 'Deposit' ? 1 : 0, onDestinationSelected: (i) => setState(() => section = i == 0 ? 'Home' : 'Deposit'), destinations: const [NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'), NavigationDestination(icon: Icon(Icons.wallet_outlined), selectedIcon: Icon(Icons.wallet), label: 'Deposit') ]));
   });
   Widget _drawerItem(IconData icon, String label) => ListTile(leading: Icon(icon, color: section == label ? accent : Colors.white70), title: Text(label), selected: section == label, onTap: () { Navigator.pop(context); setState(() => section = label); });
@@ -152,7 +152,44 @@ class _AppShellState extends State<AppShell> { String section = 'Home';
 
 class EmptyTour extends StatelessWidget { const EmptyTour({super.key}); @override Widget build(BuildContext context) => Center(child: Padding(padding: const EdgeInsets.all(28), child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.explore_outlined, size: 72, color: accent), const SizedBox(height: 18), const Text('Your next journey starts here', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)), const SizedBox(height: 8), const Text('Create a tour, add your members and start tracking every taka — all offline.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60)), const SizedBox(height: 22), FilledButton.icon(onPressed: () => showTourDialog(context), icon: const Icon(Icons.add), label: const Text('Create your first tour'))]))); }
 
-class HomePage extends StatelessWidget { const HomePage({super.key}); @override Widget build(BuildContext context) { if (AppState.instance.tour == null) return const EmptyTour(); return FutureBuilder(future: Future.wait([getTotals(), getMembers(), getExpenses(), getBookings()]), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final t = snap.data![0] as Map<String,double>, members = snap.data![1] as List<Map<String,dynamic>>, expenses = snap.data![2] as List<Map<String,dynamic>>, bookings = snap.data![3] as List<Map<String,dynamic>>; return RefreshIndicator(onRefresh: AppState.instance.reload, child: ListView(padding: const EdgeInsets.all(16), children: [Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF123D55), Color(0xFF102137)]), borderRadius: BorderRadius.circular(22)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(AppState.instance.tour!['destination'] as String? ?? '', style: const TextStyle(color: accent)), const SizedBox(height: 5), Text(AppState.instance.tour!['name'] as String, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)), const SizedBox(height: 16), const Text('AVAILABLE TOUR CASH', style: TextStyle(color: Colors.white70, letterSpacing: 1.2, fontSize: 11)), Text(cash(t['balance']!), style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, color: accent))])), const SizedBox(height: 14), GridView.count(crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.65, children: [_stat('Total budget', t['budget']!, Icons.flag), _stat('Total collected', t['deposits']!, Icons.savings), _stat('Total expenses', t['expenses']!, Icons.receipt_long), _stat('Members', members.length.toDouble(), Icons.people, isCount: true)]), const SizedBox(height: 18), _sectionTitle('Member overview'), if (members.isEmpty) const _EmptyLine('Add members to see individual budgets and balances.') else ...members.take(5).map((m) => Card(child: ListTile(title: Text(m['name'] as String), subtitle: Text('Budget ${cash((m['budget'] as num).toDouble())}'), trailing: const Icon(Icons.chevron_right)))), const SizedBox(height: 14), _sectionTitle('Recent activity'), if (expenses.isEmpty && bookings.isEmpty) const _EmptyLine('Your recent transactions will appear here.') else ...expenses.take(4).map((e) => TxnTile(title: e['title'] as String, subtitle: '${e['category']} • ${dateLabel(e['date'] as String)}', amount: -(e['amount'] as num).toDouble()))])); }); } }
+class HomePage extends StatelessWidget {
+  const HomePage({super.key});
+  @override
+  Widget build(BuildContext context) {
+    if (AppState.instance.tour == null) return const EmptyTour();
+    return FutureBuilder<List<dynamic>>(
+      future: Future.wait([getTotals(), getMemberLedger(), getExpenses(), getBookings()]),
+      builder: (context, snap) {
+        if (snap.hasError) return Center(child: Text('Could not load dashboard: ${snap.error}'));
+        if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+        final t = snap.data![0] as Map<String, double>;
+        final members = snap.data![1] as List<Map<String, dynamic>>;
+        final expenses = snap.data![2] as List<Map<String, dynamic>>;
+        final bookings = snap.data![3] as List<Map<String, dynamic>>;
+        return RefreshIndicator(
+          onRefresh: AppState.instance.reload,
+          child: ListView(padding: const EdgeInsets.all(16), children: [
+            Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF123D55), Color(0xFF102137)]), borderRadius: BorderRadius.circular(22)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(AppState.instance.tour!['destination'] as String? ?? '', style: const TextStyle(color: accent)), const SizedBox(height: 5), Text(AppState.instance.tour!['name'] as String, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)), const SizedBox(height: 16), const Text('AVAILABLE TOUR CASH', style: TextStyle(color: Colors.white70, letterSpacing: 1.2, fontSize: 11)), Text(cash(t['balance']!), style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900, color: accent))]),
+            ),
+            const SizedBox(height: 14),
+            GridView.count(crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 1.65, children: [_stat('Total budget', t['budget']!, Icons.flag), _stat('Total collected', t['deposits']!, Icons.savings), _stat('Total expenses', t['expenses']!, Icons.receipt_long), _stat('Members', members.length.toDouble(), Icons.people, isCount: true)]),
+            const SizedBox(height: 18),
+            _sectionTitle('Member overview'),
+            if (members.isEmpty) const _EmptyLine('Add members to see individual balances.') else ...members.take(5).map((m) {
+              final deposited = (m['deposited'] as num).toDouble();
+              final spent = (m['shared'] as num).toDouble() + (m['personal'] as num).toDouble();
+              final balance = deposited - spent;
+              return Card(child: ListTile(title: Text(m['name'] as String), subtitle: Text('Remaining balance'), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text(cash(balance), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)), const SizedBox(width: 6), const Icon(Icons.chevron_right)]), onTap: () => showMemberDetails(context, m)));
+            }),
+            const SizedBox(height: 14),
+            _sectionTitle('Recent activity'),
+            if (expenses.isEmpty && bookings.isEmpty) const _EmptyLine('Your recent transactions will appear here.') else ...expenses.take(4).map((e) => TxnTile(title: e['title'] as String, subtitle: '${e['category']} • ${dateLabel(e['date'] as String)}', amount: -(e['amount'] as num).toDouble())),
+          ]),
+        );
+      },
+    );
+  }
+}
 Widget _stat(String label, num value, IconData icon, {bool isCount = false}) => Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Icon(icon, color: accent), Text(isCount ? value.toInt().toString() : cash(value), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)), Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12))])));
 Widget _sectionTitle(String title) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)));
 class _EmptyLine extends StatelessWidget { final String text; const _EmptyLine(this.text); @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(text, style: const TextStyle(color: Colors.white54))); }
@@ -162,65 +199,93 @@ class TxnTile extends StatelessWidget { final String title, subtitle; final doub
 class MembersPage extends StatefulWidget { const MembersPage({super.key}); @override State<MembersPage> createState() => _MembersPageState(); }
 class _MembersPageState extends State<MembersPage> {
   @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<List<Map<String, dynamic>>>(
-      future: getMemberLedger(),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) return Center(child: Padding(padding: const EdgeInsets.all(20), child: Text('Could not load members: ${snapshot.error}', textAlign: TextAlign.center)));
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
-        final members = snapshot.data!;
-        return Scaffold(
-          backgroundColor: Colors.transparent,
-          floatingActionButton: FloatingActionButton.extended(
-            onPressed: () async {
-              await showMemberDialog(context);
-              if (mounted) setState(() {});
-            },
-            icon: const Icon(Icons.person_add),
-            label: const Text('Add member'),
-          ),
-          body: members.isEmpty
-              ? const Center(child: Text('No members added yet.'))
-              : ListView(
-                  padding: const EdgeInsets.all(12),
-                  children: members.map((member) {
-                    final budget = (member['budget'] as num).toDouble();
-                    final deposited = (member['deposited'] as num).toDouble();
-                    final shared = (member['shared'] as num).toDouble();
-                    final personal = (member['personal'] as num).toDouble();
-                    final remaining = deposited - shared - personal;
-                    return Card(
-                      child: ExpansionTile(
-                        title: Text(member['name'] as String),
-                        subtitle: Text("Budget ${cash(budget)} • Deposited ${cash(deposited)}"),
-                        trailing: Text(cash(remaining), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
-                        children: [
-                          ListTile(title: const Text('Deposited'), trailing: Text(cash(deposited))),
-                          ListTile(title: const Text('Shared expense share'), trailing: Text(cash(shared))),
-                          ListTile(title: const Text('Personal expenses'), trailing: Text(cash(personal))),
-                          ListTile(title: const Text('Actual remaining'), trailing: Text(cash(remaining), style: const TextStyle(fontWeight: FontWeight.bold))),
-                          ListTile(title: const Text('Budget remaining'), trailing: Text(cash(budget - shared - personal))),
-                          if ((member['phone'] as String?)?.isNotEmpty == true)
-                            ListTile(title: const Text('Phone'), trailing: Text(member['phone'] as String)),
-                        ],
-                      ),
-                    );
-                  }).toList(),
-                ),
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => FutureBuilder<List<Map<String, dynamic>>>(
+    future: getMemberLedger(),
+    builder: (context, snapshot) {
+      if (snapshot.hasError) return Center(child: Padding(padding: const EdgeInsets.all(20), child: Text('Could not load members: ${snapshot.error}', textAlign: TextAlign.center)));
+      if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+      final members = snapshot.data!;
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showMemberDialog(context); if (mounted) setState(() {}); }, icon: const Icon(Icons.person_add), label: const Text('Add member')),
+        body: members.isEmpty ? const Center(child: Text('No members added yet.')) : ListView(
+          padding: const EdgeInsets.all(12),
+          children: members.map((member) => Card(child: ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.person_outline)),
+            title: Text(member['name'] as String),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showMemberDetails(context, member),
+          ))).toList(),
+        ),
+      );
+    },
+  );
 }
+
+Future<void> showMemberDetails(BuildContext context, Map<String, dynamic> member) async {
+  final budget = (member['budget'] as num).toDouble();
+  final deposited = (member['deposited'] as num).toDouble();
+  final shared = (member['shared'] as num).toDouble();
+  final personal = (member['personal'] as num).toDouble();
+  final spent = shared + personal;
+  final remaining = deposited - spent;
+  await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
+    title: Text(member['name'] as String),
+    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      _memberDetailRow('Individual budget', budget),
+      _memberDetailRow('Total deposited', deposited),
+      _memberDetailRow('Shared expense share', shared),
+      _memberDetailRow('Personal expenses', personal),
+      const Divider(),
+      _memberDetailRow('Remaining balance', remaining, emphasize: true),
+      _memberDetailRow('Budget remaining', budget - spent),
+      if ((member['phone'] as String?)?.trim().isNotEmpty == true) ListTile(contentPadding: EdgeInsets.zero, title: const Text('Phone'), trailing: Text(member['phone'] as String)),
+    ])),
+    actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close'))],
+  ));
+}
+
+Widget _memberDetailRow(String label, double value, {bool emphasize = false}) => Padding(
+  padding: const EdgeInsets.symmetric(vertical: 7),
+  child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(label, style: TextStyle(fontWeight: emphasize ? FontWeight.bold : FontWeight.normal))), const SizedBox(width: 10), Text(cash(value), style: TextStyle(color: emphasize ? accent : null, fontWeight: emphasize ? FontWeight.bold : FontWeight.w600))]),
+);
 
 class DepositPage extends StatefulWidget { const DepositPage({super.key}); @override State<DepositPage> createState() => _DepositPageState(); }
 class _DepositPageState extends State<DepositPage> { @override Widget build(BuildContext context) => FutureBuilder(future: Future.wait([getDeposits(), getTotals()]), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final list = snap.data![0] as List<Map<String,dynamic>>, totals = snap.data![1] as Map<String,double>; return Scaffold(backgroundColor: Colors.transparent, floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showDepositDialog(context); setState(() {}); }, icon: const Icon(Icons.add), label: const Text('Add deposit')), body: ListView(padding: const EdgeInsets.all(14), children: [Card(child: ListTile(title: const Text('Total collected'), subtitle: Text('${list.length} deposit records'), trailing: Text(cash(totals['deposits']!), style: const TextStyle(color: accent, fontWeight: FontWeight.bold, fontSize: 18)))), const SizedBox(height: 10), if (list.isEmpty) const _EmptyLine('No deposits recorded yet.') else ...list.map((d) => TxnTile(title: d['member_name'] as String, subtitle: '${dateLabel(d['date'] as String)} • ${d['note'] ?? 'Deposit'}', amount: (d['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this deposit record?')) { await Store.deleteRecord('deposits', d['id'] as String); setState(() {}); } }))])); }); }
 
 class ExpensePage extends StatefulWidget { final bool individual; const ExpensePage({super.key, required this.individual}); @override State<ExpensePage> createState() => _ExpensePageState(); }
-class _ExpensePageState extends State<ExpensePage> { @override Widget build(BuildContext context) => FutureBuilder(future: getExpenses(), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final list = snap.data!.where((e) => e['type'] == (widget.individual ? 'individual' : 'shared')).toList(); return Scaffold(backgroundColor: Colors.transparent, floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showExpenseDialog(context, widget.individual); setState(() {}); }, icon: const Icon(Icons.add), label: Text(widget.individual ? 'Add personal expense' : 'Add shared expense')), body: list.isEmpty ? Center(child: Text(widget.individual ? 'No individual expenses yet.' : 'No shared expenses yet.')) : ListView(padding: const EdgeInsets.all(12), children: list.map((e) => TxnTile(title: e['title'] as String, subtitle: '${e['category']} • ${dateLabel(e['date'] as String)}${(e['note'] as String?)?.isNotEmpty == true ? ' • ${e['note']}' : ''}', amount: -(e['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this expense? The tour cash and member shares will be recalculated.')) { await Store.deleteRecord('expenses', e['id'] as String); setState(() {}); } })).toList())); }); }
-
-class BookingsPage extends StatefulWidget { const BookingsPage({super.key}); @override State<BookingsPage> createState() => _BookingsPageState(); }
-class _BookingsPageState extends State<BookingsPage> { @override Widget build(BuildContext context) => FutureBuilder(future: getBookings(), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final list = snap.data!; return Scaffold(backgroundColor: Colors.transparent, floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showBookingDialog(context); setState(() {}); }, icon: const Icon(Icons.add), label: const Text('Add booking')), body: list.isEmpty ? const Center(child: Text('No bookings added yet.')) : ListView(padding: const EdgeInsets.all(12), children: list.map((b) => TxnTile(title: b['title'] as String, subtitle: '${b['kind']} • ${dateLabel(b['date'] as String)} • ${b['status']}', amount: -(b['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this booking and its linked expense, if paid?')) { await Store.deleteRecord('bookings', b['id'] as String); if (b['expense_id'] != null) await Store.deleteRecord('expenses', b['expense_id'] as String); setState(() {}); } })).toList())); }); }
+class _ExpensePageState extends State<ExpensePage> {
+  @override
+  Widget build(BuildContext context) {
+    if (widget.individual) {
+      return FutureBuilder<List<Map<String, dynamic>>>(future: getExpenses(), builder: (context, snap) {
+        if (snap.hasError) return Center(child: Text('Could not load expenses: ${snap.error}'));
+        if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+        final list = snap.data!.where((e) => e['type'] == 'individual').toList();
+        return Scaffold(backgroundColor: Colors.transparent, floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showExpenseDialog(context, true); if (mounted) setState(() {}); }, icon: const Icon(Icons.add), label: const Text('Add personal expense')), body: list.isEmpty ? const Center(child: Text('No individual expenses yet.')) : ListView(padding: const EdgeInsets.all(12), children: list.map((e) => TxnTile(title: e['title'] as String, subtitle: "Bought by: ${e['member_name'] ?? 'Unknown member'} • ${e['category']} • ${dateLabel(e['date'] as String)}${(e['note'] as String?)?.isNotEmpty == true ? ' • ${e['note']}' : ''}", amount: -(e['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this expense? The tour cash and member shares will be recalculated.')) { await Store.deleteRecord('expenses', e['id'] as String); if (mounted) setState(() {}); } })).toList()));
+      });
+    }
+    return FutureBuilder<List<dynamic>>(future: Future.wait([getExpenses(), getBookings()]), builder: (context, snap) {
+      if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(20), child: Text('Could not load expenses and bookings: ${snap.error}')));
+      if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+      final expenses = (snap.data![0] as List<Map<String, dynamic>>).where((e) => e['type'] == 'shared' && !((e['category'] as String).startsWith('Booking -'))).toList();
+      final bookings = snap.data![1] as List<Map<String, dynamic>>;
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        floatingActionButton: null,
+        body: ListView(padding: const EdgeInsets.all(12), children: [
+          Row(children: [Expanded(child: FilledButton.icon(onPressed: () async { await showExpenseDialog(context, false); if (mounted) setState(() {}); }, icon: const Icon(Icons.add), label: const Text('Shared expense'))), const SizedBox(width: 8), Expanded(child: OutlinedButton.icon(onPressed: () async { await showBookingDialog(context); if (mounted) setState(() {}); }, icon: const Icon(Icons.event_available), label: const Text('Add booking')))]),
+          const SizedBox(height: 16),
+          _sectionTitle('Shared expenses'),
+          if (expenses.isEmpty) const _EmptyLine('No shared expenses yet.') else ...expenses.map((e) => TxnTile(title: e['title'] as String, subtitle: '${e['category']} • ${dateLabel(e['date'] as String)}${(e['note'] as String?)?.isNotEmpty == true ? ' • ${e['note']}' : ''}', amount: -(e['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this expense? The tour cash and member shares will be recalculated.')) { await Store.deleteRecord('expenses', e['id'] as String); if (mounted) setState(() {}); } })),
+          const SizedBox(height: 16),
+          _sectionTitle('Bookings'),
+          if (bookings.isEmpty) const _EmptyLine('No bookings added yet.') else ...bookings.map((b) => TxnTile(title: b['title'] as String, subtitle: '${b['kind']} • ${dateLabel(b['date'] as String)} • ${b['status']}', amount: -(b['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this booking and its linked expense, if paid?')) { await Store.deleteRecord('bookings', b['id'] as String); if (b['expense_id'] != null) await Store.deleteRecord('expenses', b['expense_id'] as String); if (mounted) setState(() {}); } })),
+        ]),
+      );
+    });
+  }
+}
 
 class ReportsPage extends StatelessWidget {
   const ReportsPage({super.key});
