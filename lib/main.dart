@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:cross_file/cross_file.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -104,7 +104,7 @@ Future<Map<String, double>> getTotals() async {
   final row = r.first; final budget = (row['budget'] as num).toDouble(), deposits = (row['deposits'] as num).toDouble(), expenses = (row['expenses'] as num).toDouble();
   return {'budget': budget, 'deposits': deposits, 'expenses': expenses, 'balance': deposits - expenses};
 }
-Future<List<Map<String, dynamic>>> getMemberLedger() => Store.query('''SELECT m.id,m.name,m.budget,COALESCE(d.deposited,0) deposited,COALESCE(s.shared,0) shared,COALESCE(i.personal,0) personal FROM members m LEFT JOIN (SELECT member_id,SUM(amount) deposited FROM deposits GROUP BY member_id) d ON d.member_id=m.id LEFT JOIN (SELECT member_id,SUM(amount) shared FROM expense_shares es JOIN expenses e ON e.id=es.expense_id WHERE e.type='shared' GROUP BY member_id) s ON s.member_id=m.id LEFT JOIN (SELECT member_id,SUM(amount) personal FROM expense_shares es JOIN expenses e ON e.id=es.expense_id WHERE e.type='individual' GROUP BY member_id) i ON i.member_id=m.id WHERE m.tour_id=? ORDER BY m.name''', [AppState.instance.activeTourId]);
+Future<List<Map<String, dynamic>>> getMemberLedger() => Store.query('''SELECT m.id,m.name,m.phone,m.budget,COALESCE(d.deposited,0) deposited,COALESCE(s.shared,0) shared,COALESCE(i.personal,0) personal FROM members m LEFT JOIN (SELECT member_id,SUM(amount) deposited FROM deposits GROUP BY member_id) d ON d.member_id=m.id LEFT JOIN (SELECT member_id,SUM(amount) shared FROM expense_shares es JOIN expenses e ON e.id=es.expense_id WHERE e.type='shared' GROUP BY member_id) s ON s.member_id=m.id LEFT JOIN (SELECT member_id,SUM(amount) personal FROM expense_shares es JOIN expenses e ON e.id=es.expense_id WHERE e.type='individual' GROUP BY member_id) i ON i.member_id=m.id WHERE m.tour_id=? ORDER BY m.name''', [AppState.instance.activeTourId]);
 
 void main() async { WidgetsFlutterBinding.ensureInitialized(); await AppState.instance.reload(); runApp(const TouropiaApp()); }
 class TouropiaApp extends StatelessWidget { const TouropiaApp({super.key}); @override Widget build(BuildContext context) => MaterialApp(title: appName, debugShowCheckedModeBanner: false, theme: ThemeData(useMaterial3: true, brightness: Brightness.dark, scaffoldBackgroundColor: bg, colorScheme: ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark), appBarTheme: const AppBarTheme(backgroundColor: bg, elevation: 0), cardTheme: CardThemeData(color: panel, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18))), inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: const Color(0xFF172B42), border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: BorderSide.none))), home: const AppShell()); }
@@ -130,7 +130,57 @@ class _EmptyLine extends StatelessWidget { final String text; const _EmptyLine(t
 class TxnTile extends StatelessWidget { final String title, subtitle; final double amount; final VoidCallback? onDelete; const TxnTile({super.key, required this.title, required this.subtitle, required this.amount, this.onDelete}); @override Widget build(BuildContext context) => Card(child: ListTile(leading: CircleAvatar(backgroundColor: amount < 0 ? Colors.orange.withValues(alpha: .13) : accent.withValues(alpha: .13), child: Icon(amount < 0 ? Icons.south_west : Icons.north_east, color: amount < 0 ? Colors.orange : accent)), title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis), subtitle: Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis), trailing: Row(mainAxisSize: MainAxisSize.min, children: [Text(cash(amount.abs()), style: TextStyle(fontWeight: FontWeight.bold, color: amount < 0 ? Colors.orange : accent)), if (onDelete != null) PopupMenuButton<String>(onSelected: (_) => onDelete!(), itemBuilder: (_) => const [PopupMenuItem(value: 'delete', child: Text('Delete'))])]))); }
 
 class MembersPage extends StatefulWidget { const MembersPage({super.key}); @override State<MembersPage> createState() => _MembersPageState(); }
-class _MembersPageState extends State<MembersPage> { @override Widget build(BuildContext context) => FutureBuilder(future: getMemberLedger(), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final list = snap.data!; return Scaffold(backgroundColor: Colors.transparent, floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showMemberDialog(context); setState(() {}); }, icon: const Icon(Icons.person_add), label: const Text('Add member')), body: list.isEmpty ? const Center(child: Text('No members added yet.')) : ListView(padding: const EdgeInsets.all(12), children: list.map((m) { final budget = (m['budget'] as num).toDouble(), dep = (m['deposited'] as num).toDouble(), share = (m['shared'] as num).toDouble(), personal = (m['personal'] as num).toDouble(); return Card(child: ExpansionTile(title: Text(m['name'] as String), subtitle: Text('Budget ${cash(budget)} • Deposited ${cash(dep)}'), trailing: Text(cash(dep - share - personal), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)), children: [ListTile(title: const Text('Deposited'), trailing: Text(cash(dep))), ListTile(title: const Text('Shared expense share'), trailing: Text(cash(share))), ListTile(title: const Text('Personal expenses'), trailing: Text(cash(personal))), ListTile(title: const Text('Actual remaining'), trailing: Text(cash(dep - share - personal), style: const TextStyle(fontWeight: FontWeight.bold))), ListTile(title: const Text('Budget remaining'), trailing: Text(cash(budget - share - personal))), if (m['phone'] != null && (m['phone'] as String).isNotEmpty) ListTile(title: const Text('Phone'), trailing: Text(m['phone'] as String))])); }).toList()); }); }
+class _MembersPageState extends State<MembersPage> {
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: getMemberLedger(),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final members = snapshot.data!;
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          floatingActionButton: FloatingActionButton.extended(
+            onPressed: () async {
+              await showMemberDialog(context);
+              if (mounted) setState(() {});
+            },
+            icon: const Icon(Icons.person_add),
+            label: const Text('Add member'),
+          ),
+          body: members.isEmpty
+              ? const Center(child: Text('No members added yet.'))
+              : ListView(
+                  padding: const EdgeInsets.all(12),
+                  children: members.map((member) {
+                    final budget = (member['budget'] as num).toDouble();
+                    final deposited = (member['deposited'] as num).toDouble();
+                    final shared = (member['shared'] as num).toDouble();
+                    final personal = (member['personal'] as num).toDouble();
+                    final remaining = deposited - shared - personal;
+                    return Card(
+                      child: ExpansionTile(
+                        title: Text(member['name'] as String),
+                        subtitle: Text('Budget \${cash(budget)} • Deposited \${cash(deposited)}'),
+                        trailing: Text(cash(remaining), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
+                        children: [
+                          ListTile(title: const Text('Deposited'), trailing: Text(cash(deposited))),
+                          ListTile(title: const Text('Shared expense share'), trailing: Text(cash(shared))),
+                          ListTile(title: const Text('Personal expenses'), trailing: Text(cash(personal))),
+                          ListTile(title: const Text('Actual remaining'), trailing: Text(cash(remaining), style: const TextStyle(fontWeight: FontWeight.bold))),
+                          ListTile(title: const Text('Budget remaining'), trailing: Text(cash(budget - shared - personal))),
+                          if ((member['phone'] as String?)?.isNotEmpty == true)
+                            ListTile(title: const Text('Phone'), trailing: Text(member['phone'] as String)),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+        );
+      },
+    );
+  }
+}
 
 class DepositPage extends StatefulWidget { const DepositPage({super.key}); @override State<DepositPage> createState() => _DepositPageState(); }
 class _DepositPageState extends State<DepositPage> { @override Widget build(BuildContext context) => FutureBuilder(future: Future.wait([getDeposits(), getTotals()]), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final list = snap.data![0] as List<Map<String,dynamic>>, totals = snap.data![1] as Map<String,double>; return Scaffold(backgroundColor: Colors.transparent, floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showDepositDialog(context); setState(() {}); }, icon: const Icon(Icons.add), label: const Text('Add deposit')), body: ListView(padding: const EdgeInsets.all(14), children: [Card(child: ListTile(title: const Text('Total collected'), subtitle: Text('${list.length} deposit records'), trailing: Text(cash(totals['deposits']!), style: const TextStyle(color: accent, fontWeight: FontWeight.bold, fontSize: 18)))), const SizedBox(height: 10), if (list.isEmpty) const _EmptyLine('No deposits recorded yet.') else ...list.map((d) => TxnTile(title: d['member_name'] as String, subtitle: '${dateLabel(d['date'] as String)} • ${d['note'] ?? 'Deposit'}', amount: (d['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this deposit record?')) { await Store.deleteRecord('deposits', d['id'] as String); setState(() {}); } }))])); }); }
@@ -141,7 +191,51 @@ class _ExpensePageState extends State<ExpensePage> { @override Widget build(Buil
 class BookingsPage extends StatefulWidget { const BookingsPage({super.key}); @override State<BookingsPage> createState() => _BookingsPageState(); }
 class _BookingsPageState extends State<BookingsPage> { @override Widget build(BuildContext context) => FutureBuilder(future: getBookings(), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final list = snap.data!; return Scaffold(backgroundColor: Colors.transparent, floatingActionButton: FloatingActionButton.extended(onPressed: () async { await showBookingDialog(context); setState(() {}); }, icon: const Icon(Icons.add), label: const Text('Add booking')), body: list.isEmpty ? const Center(child: Text('No bookings added yet.')) : ListView(padding: const EdgeInsets.all(12), children: list.map((b) => TxnTile(title: b['title'] as String, subtitle: '${b['kind']} • ${dateLabel(b['date'] as String)} • ${b['status']}', amount: -(b['amount'] as num).toDouble(), onDelete: () async { if (await confirm(context, 'Delete this booking and its linked expense, if paid?')) { await Store.deleteRecord('bookings', b['id'] as String); if (b['expense_id'] != null) await Store.deleteRecord('expenses', b['expense_id'] as String); setState(() {}); } })).toList())); }); }
 
-class ReportsPage extends StatelessWidget { const ReportsPage({super.key}); @override Widget build(BuildContext context) => FutureBuilder(future: Future.wait([getTotals(), getMemberLedger(), getExpenses(), getDeposits()]), builder: (context, snap) { if (!snap.hasData) return const Center(child: CircularProgressIndicator()); final t = snap.data![0] as Map<String,double>, members = snap.data![1] as List<Map<String,dynamic>>, expenses = snap.data![2] as List<Map<String,dynamic>>, deposits = snap.data![3] as List<Map<String,dynamic>>; return ListView(padding: const EdgeInsets.all(16), children: [Card(child: Column(children: [_reportRow('Total member budget', t['budget']!), _reportRow('Total collected', t['deposits']!), _reportRow('Total expenses', t['expenses']!), _reportRow('Available tour cash', t['balance']!)])), const SizedBox(height: 16), _sectionTitle('Member settlement overview'), ...members.map((m) { final deposited = (m['deposited'] as num).toDouble(), spent = (m['shared'] as num).toDouble() + (m['personal'] as num).toDouble(); return Card(child: ListTile(title: Text(m['name'] as String), subtitle: Text('Budget ${cash((m['budget'] as num).toDouble())} • Spent ${cash(spent)}'), trailing: Text(cash(deposited - spent), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)))); }), const SizedBox(height: 14), FilledButton.icon(onPressed: () => makePdf(t, members, expenses, deposits), icon: const Icon(Icons.picture_as_pdf), label: const Text('Export PDF report'))]); }); } }
+class ReportsPage extends StatelessWidget {
+  const ReportsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<dynamic>>(
+      future: Future.wait([getTotals(), getMemberLedger(), getExpenses(), getDeposits()]),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final totals = snapshot.data![0] as Map<String, double>;
+        final members = snapshot.data![1] as List<Map<String, dynamic>>;
+        final expenses = snapshot.data![2] as List<Map<String, dynamic>>;
+        final deposits = snapshot.data![3] as List<Map<String, dynamic>>;
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(child: Column(children: [
+              _reportRow('Total member budget', totals['budget']!),
+              _reportRow('Total collected', totals['deposits']!),
+              _reportRow('Total expenses', totals['expenses']!),
+              _reportRow('Available tour cash', totals['balance']!),
+            ])),
+            const SizedBox(height: 16),
+            _sectionTitle('Member settlement overview'),
+            ...members.map((member) {
+              final deposited = (member['deposited'] as num).toDouble();
+              final spent = (member['shared'] as num).toDouble() + (member['personal'] as num).toDouble();
+              return Card(child: ListTile(
+                title: Text(member['name'] as String),
+                subtitle: Text('Budget \${cash((member['budget'] as num).toDouble())} • Spent \${cash(spent)}'),
+                trailing: Text(cash(deposited - spent), style: const TextStyle(color: accent, fontWeight: FontWeight.bold)),
+              ));
+            }),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: () => makePdf(totals, members, expenses, deposits),
+              icon: const Icon(Icons.picture_as_pdf),
+              label: const Text('Export PDF report'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
 Widget _reportRow(String label, double value) => Padding(padding: const EdgeInsets.all(14), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(label), Text(cash(value), style: const TextStyle(fontWeight: FontWeight.bold))]));
 Future<void> makePdf(Map<String,double> totals, List<Map<String,dynamic>> members, List<Map<String,dynamic>> expenses, List<Map<String,dynamic>> deposits) async { final doc = pw.Document(); final tour = AppState.instance.tour; doc.addPage(pw.MultiPage(pageFormat: PdfPageFormat.a4, build: (_) => [pw.Text('TOUROPIA — TOUR FINANCIAL REPORT', style: pw.TextStyle(fontSize: 19, fontWeight: pw.FontWeight.bold)), pw.SizedBox(height: 8), pw.Text('Tour: ${tour?['name'] ?? ''}'), pw.Text('Destination: ${tour?['destination'] ?? ''}'), pw.SizedBox(height: 14), pw.TableHelper.fromTextArray(data: [['Summary', 'Amount'], ['Total budget', cash(totals['budget']!)], ['Total deposits', cash(totals['deposits']!)], ['Total expenses', cash(totals['expenses']!)], ['Available cash', cash(totals['balance']!)] ]), pw.SizedBox(height: 18), pw.Text('Member balances', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)), pw.TableHelper.fromTextArray(data: [['Member', 'Budget', 'Deposited', 'Shared', 'Personal'], ...members.map((m) => [m['name'], cash((m['budget'] as num).toDouble()), cash((m['deposited'] as num).toDouble()), cash((m['shared'] as num).toDouble()), cash((m['personal'] as num).toDouble())])]), pw.SizedBox(height: 18), pw.Text('Expenses', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)), pw.TableHelper.fromTextArray(data: [['Description', 'Category', 'Date', 'Type', 'Amount'], ...expenses.map((e) => [e['title'], e['category'], dateLabel(e['date'] as String), e['type'], cash((e['amount'] as num).toDouble())])]), pw.SizedBox(height: 18), pw.Text('Deposits', style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)), pw.TableHelper.fromTextArray(data: [['Member', 'Date', 'Note', 'Amount'], ...deposits.map((d) => [d['member_name'], dateLabel(d['date'] as String), d['note'] ?? '', cash((d['amount'] as num).toDouble())])]) ])); await Printing.layoutPdf(onLayout: (_) async => doc.save()); }
 
@@ -151,7 +245,65 @@ Future<void> restoreDatabase(BuildContext context) async { if (!await confirm(co
 
 Future<void> showTourDialog(BuildContext context) async { final name = TextEditingController(), destination = TextEditingController(); DateTime? start, end; await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: const Text('Create a tour'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: name, decoration: const InputDecoration(labelText: 'Tour name *')), const SizedBox(height: 10), TextField(controller: destination, decoration: const InputDecoration(labelText: 'Destination')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2020), lastDate: DateTime(2100), initialDate: start ?? DateTime.now()); if (d != null) set(() => start = d); }, icon: const Icon(Icons.calendar_today), label: Text(start == null ? 'Start date (optional)' : 'Start: ${dateLabel(start!.toIso8601String())}')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: start ?? DateTime(2020), lastDate: DateTime(2100), initialDate: end ?? start ?? DateTime.now()); if (d != null) set(() => end = d); }, icon: const Icon(Icons.event), label: Text(end == null ? 'End date (optional)' : 'End: ${dateLabel(end!.toIso8601String())}'))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { if (name.text.trim().isEmpty) return; await Store.createTour(name.text.trim(), destination.text.trim(), start?.toIso8601String(), end?.toIso8601String()); if (c.mounted) Navigator.pop(c); }, child: const Text('Create'))]))); }
 Future<void> showMemberDialog(BuildContext context) async { final name = TextEditingController(), phone = TextEditingController(), budget = TextEditingController(text: '5000'); await showDialog(context: context, builder: (c) => AlertDialog(title: const Text('Add tour member'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: name, decoration: const InputDecoration(labelText: 'Member name *')), TextField(controller: phone, decoration: const InputDecoration(labelText: 'Phone (optional)'), keyboardType: TextInputType.phone), TextField(controller: budget, decoration: const InputDecoration(labelText: 'Individual budget (৳)'), keyboardType: const TextInputType.numberWithOptions(decimal: true))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final b = double.tryParse(budget.text) ?? -1; if (name.text.trim().isEmpty || b < 0) return; await Store.addMember(name.text.trim(), phone.text.trim(), b); if (c.mounted) Navigator.pop(c); }, child: const Text('Save member'))])); }
-Future<void> showDepositDialog(BuildContext context) async { final ms = await getMembers(); if (ms.isEmpty) { await showInfo(context, 'Add at least one member before recording a deposit.'); return; } String member = ms.first['id'] as String; final amount = TextEditingController(), note = TextEditingController(); DateTime date = DateTime.now(); await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: const Text('Record deposit'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [DropdownButtonFormField<String>(value: member, items: ms.map((m) => DropdownMenuItem(value: m['id'] as String, child: Text(m['name'] as String))).toList(), onChanged: (v) => set(() => member = v!), decoration: const InputDecoration(labelText: 'Member')), TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Amount (৳)')), TextField(controller: note, decoration: const InputDecoration(labelText: 'Note (optional)')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2000), lastDate: DateTime(2100), initialDate: date); if (d != null) set(() => date = d); }, icon: const Icon(Icons.calendar_today), label: Text(dateLabel(date.toIso8601String()))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final v = double.tryParse(amount.text) ?? 0; if (v <= 0) return; await Store.addDeposit(member, v, date, note.text.trim()); if (c.mounted) Navigator.pop(c); }, child: const Text('Save deposit'))]))); }
+Future<void> showDepositDialog(BuildContext context) async {
+  final members = await getMembers();
+  if (members.isEmpty) {
+    await showInfo(context, 'Add at least one member before recording a deposit.');
+    return;
+  }
+  String selectedMember = members.first['id'] as String;
+  final amountController = TextEditingController();
+  final noteController = TextEditingController();
+  DateTime selectedDate = DateTime.now();
+
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setDialogState) => AlertDialog(
+        title: const Text('Record deposit'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            DropdownButtonFormField<String>(
+              initialValue: selectedMember,
+              items: members.map((member) => DropdownMenuItem<String>(
+                value: member['id'] as String,
+                child: Text(member['name'] as String),
+              )).toList(),
+              onChanged: (value) {
+                if (value != null) setDialogState(() => selectedMember = value);
+              },
+              decoration: const InputDecoration(labelText: 'Member'),
+            ),
+            TextField(controller: amountController, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Amount (৳)')),
+            TextField(controller: noteController, decoration: const InputDecoration(labelText: 'Note (optional)')),
+            TextButton.icon(
+              onPressed: () async {
+                final picked = await showDatePicker(context: dialogContext, firstDate: DateTime(2000), lastDate: DateTime(2100), initialDate: selectedDate);
+                if (picked != null) setDialogState(() => selectedDate = picked);
+              },
+              icon: const Icon(Icons.calendar_today),
+              label: Text(dateLabel(selectedDate.toIso8601String())),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final value = double.tryParse(amountController.text) ?? 0;
+              if (value <= 0) return;
+              await Store.addDeposit(selectedMember, value, selectedDate, noteController.text.trim());
+              if (dialogContext.mounted) Navigator.pop(dialogContext);
+            },
+            child: const Text('Save deposit'),
+          ),
+        ],
+      ),
+    ),
+  );
+  amountController.dispose();
+  noteController.dispose();
+}
 Future<void> showExpenseDialog(BuildContext context, bool individual) async { final ms = await getMembers(); if (ms.isEmpty) { await showInfo(context, 'Add members before recording expenses.'); return; } final title = TextEditingController(), amount = TextEditingController(), note = TextEditingController(); const categories = ['Hotel', 'Transport', 'Food', 'Boat', 'Fuel', 'Tickets', 'Shopping', 'Other']; String category = categories.first; final selected = <String>{}; if (individual) { selected.add(ms.first['id'] as String); } else { selected.addAll(ms.map((m) => m['id'] as String)); } DateTime date = DateTime.now(); await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: Text(individual ? 'Add individual expense' : 'Add shared expense'), content: SizedBox(width: double.maxFinite, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: title, decoration: const InputDecoration(labelText: 'Description *')), TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Amount (৳)')), DropdownButtonFormField<String>(value: category, items: categories.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => category = v!), decoration: const InputDecoration(labelText: 'Category')), TextField(controller: note, decoration: const InputDecoration(labelText: 'Note (optional)')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2000), lastDate: DateTime(2100), initialDate: date); if (d != null) set(() => date = d); }, icon: const Icon(Icons.calendar_today), label: Text(dateLabel(date.toIso8601String()))), const SizedBox(height: 8), Align(alignment: Alignment.centerLeft, child: Text(individual ? 'Charge to member' : 'Split equally among', style: const TextStyle(fontWeight: FontWeight.bold))), ...ms.map((m) => CheckboxListTile(dense: true, contentPadding: EdgeInsets.zero, value: selected.contains(m['id']), title: Text(m['name'] as String), onChanged: (v) => set(() { if (individual) { selected..clear(); if (v == true) selected.add(m['id'] as String); } else { if (v == true) { selected.add(m['id'] as String); } else { selected.remove(m['id']); } } }))) ]))), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final v = double.tryParse(amount.text) ?? 0; if (title.text.trim().isEmpty || v <= 0 || selected.isEmpty) return; await Store.addExpense(title: title.text.trim(), category: category, amount: v, date: date, type: individual ? 'individual' : 'shared', note: note.text.trim(), memberIds: selected.toList()); if (c.mounted) Navigator.pop(c); }, child: const Text('Save expense'))]))); }
 Future<void> showBookingDialog(BuildContext context) async { final ms = await getMembers(); if (ms.isEmpty) { await showInfo(context, 'Add members before adding a booking.'); return; } final title = TextEditingController(), amount = TextEditingController(), note = TextEditingController(); String kind = 'Hotel', status = 'Pending'; DateTime date = DateTime.now(); final selected = ms.map((m) => m['id'] as String).toList(); await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, set) => AlertDialog(title: const Text('Add booking'), content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: title, decoration: const InputDecoration(labelText: 'Booking / provider *')), DropdownButtonFormField<String>(value: kind, items: ['Hotel','Transport','Boat','Other'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => kind = v!), decoration: const InputDecoration(labelText: 'Type')), TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Cost (৳)')), DropdownButtonFormField<String>(value: status, items: ['Pending','Paid'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(), onChanged: (v) => set(() => status = v!), decoration: const InputDecoration(labelText: 'Payment status')), TextField(controller: note, decoration: const InputDecoration(labelText: 'Details')), TextButton.icon(onPressed: () async { final d = await showDatePicker(context: c, firstDate: DateTime(2000), lastDate: DateTime(2100), initialDate: date); if (d != null) set(() => date = d); }, icon: const Icon(Icons.calendar_today), label: Text(dateLabel(date.toIso8601String()))), if (status == 'Paid') const Text('Paid booking will be recorded once as a shared expense across all current members.', style: TextStyle(color: Colors.white60, fontSize: 12))])), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () async { final v = double.tryParse(amount.text) ?? 0; if (title.text.trim().isEmpty || v < 0) return; await Store.addBooking(title.text.trim(), kind, v, date, status, note.text.trim(), selected); if (c.mounted) Navigator.pop(c); }, child: const Text('Save booking'))]))); }
 Future<bool> confirm(BuildContext context, String message) async => await showDialog<bool>(context: context, builder: (c) => AlertDialog(content: Text(message), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Continue'))])) ?? false;
